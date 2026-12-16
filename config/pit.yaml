@@ -1,0 +1,8 @@
+# config/pit.yaml
+window_close: "14:30"            # America/New_York
+staleness_policy: strict         # strict | lenient
+lenient_lookback_trading_days: 3
+max_followup_rounds: 1
+max_desk_calls_per_run: 6
+quiet_day_z: 1.0
+human_approval: false

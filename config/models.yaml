@@ -1,0 +1,13 @@
+# config/models.yaml
+profiles:
+  dev:
+    desks:   deepseek/deepseek-flash      # thinking: off
+    lead:    deepseek/deepseek-flash
+    writer:  deepseek/deepseek-flash
+    auditor: anthropic/claude-haiku-5-5
+  eval:
+    desks:   openai/gpt-5.4-mini-2026-03-17   # reasoning_effort: none
+    lead:    openai/gpt-5.4-mini-2026-03-17
+    writer:  openai/gpt-5.4-mini-2026-03-17
+    auditor: anthropic/claude-haiku-5-5
+labelers: [anthropic/claude-sonnet-5-5, deepseek/deepseek-v4-pro]

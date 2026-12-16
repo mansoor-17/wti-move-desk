@@ -1,0 +1,23 @@
+# Secrets (CLAUDE.md rule 10)
+.env
+*.env
+!.env.example
+*credentials*.json
+*service-account*.json
+
+# Raw data (never committed)
+data/
+*.csv
+*.parquet
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
