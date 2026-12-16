@@ -1,6 +1,6 @@
 # ADR-001: Portfolio-first, portable by default (Docker Compose)
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-17
 - **Phase:** 0
 
