@@ -28,6 +28,10 @@ jobs:
       REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@v4
+        env:
+          # This repo uses SHA-256 commit IDs; without this, checkout creates a SHA-1 folder and
+          # fails with "couldn't find remote ref".
+          GIT_DEFAULT_HASH: sha256
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
       - run: make check
