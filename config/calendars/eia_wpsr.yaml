@@ -1,0 +1,19 @@
+# Verified exceptions to the EIA Weekly Petroleum Status Report rule.
+# Rule (ingest/calendar.py): week ending Friday -> following Wednesday 10:30 ET; if a federal holiday
+# falls Mon-Wed of that week -> Thursday 12:00 ET. The rule matches every 2025-2026 holiday week in
+# EIA's archive (eia.gov/petroleum/supply/weekly/archive) and its schedule page.
+# Only release TIMES live here, never data values. Times are America/New_York.
+# When the true time is unknown, the latest plausible time is used (safe side: late, never early).
+# From this period on, the rule was checked against EIA's archive (all 2025-26 holiday weeks
+# matched; the two unplanned delays are overrides below). Earlier periods, which include e.g. the
+# June 2022 outage, get basis release_calendar_rule_unverified.
+rule_verified_from: 2024-12-27
+overrides:
+  - period: 2025-11-28
+    actual_et: "2025-12-03 23:59"
+    note: "Failed to publish at 10:30 (EIA technical issue, Reuters 2025-12-03); archive dates it
+      Dec 3 with no time, so end of day is used."
+  - period: 2025-12-19
+    actual_et: "2025-12-29 17:00"
+    note: "Moved to Mon Dec 29 after the Dec 24/26 federal closures, then delayed to 5 pm ET
+      (EIA archive + EIA notice). Announced time; actual not confirmed."

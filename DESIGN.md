@@ -108,11 +108,13 @@ It is a clue, not proof. Two causes on the same day blur it. The memo must say "
 | Desk | Source | What | `available_at` from | Trap |
 |---|---|---|---|---|
 | Inventories | EIA API v2 (free key) | Weekly crude/product stocks incl. Cushing | Release calendar: Wed 10:30 ET, shifted in holiday weeks | API doesn't return release time — build the calendar |
-| Positioning + macro | CFTC public reporting API | Commitments of Traders (COT) | Fri 15:30 ET (holiday shifts) | Data describes **Tuesday**; it's public after Friday's 14:30 cutoff → can only explain **Monday onward** |
+| Positioning + macro | CFTC public reporting API | Commitments of Traders (COT) | Release calendar: Fri 15:30 ET. From 14 Dec 2026, twice weekly: Wed and Fri 15:30 ET (holiday shifts) | Data is older than its release: **Tuesday → Friday**, or from 14 Dec 2026 **Monday → Wednesday** and **Wednesday → Friday**. Always public after that day's 14:30 cutoff → can only explain the **next trading day onward** |
 | Positioning + macro | ALFRED (FRED's archive of past releases) | Inflation, jobs, Fed-related series | Official release date + release time (e.g. 08:30 ET) | Use the **first-release** value, never today's revised value |
 | News + geopolitics | GDELT GKG via BigQuery | Article metadata: URL, title, themes, tone | GDELT's first-seen timestamp | Later than true publication → errs on the safe side. GDELT gives metadata, not full text |
 | News + geopolitics | NHC (hurricane centre) advisories | Storm advisories | Advisory issue time | Parsing the archive may be fiddly → fallback is GDELT-only for storms |
 | Cross-market | FRED series in 2.2 | Daily prices | **Market trading time**, not FRED's posting time | Traders saw the price live; FRED's 2-day lag doesn't matter for replay |
+
+**COT schedule note.** The 14 Dec 2026 start of twice-weekly reports is worked out from CFTC's December 2026 schedule and the dates in its data, not from a CFTC announcement that states it.
 
 **Consensus gap.** An inventory "surprise" means actual vs analyst expectations; the analyst survey isn't free. MVP proxy: compare the weekly change with the **5-year average change for the same week**, computed from EIA history. Every time the proxy is used, write a `consensus_missing` entry to the gap log.
 

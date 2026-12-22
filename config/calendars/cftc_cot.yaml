@@ -1,0 +1,30 @@
+# Verified exceptions to the CFTC Commitments of Traders rule.
+# Rule (ingest/calendar.py): weekly regime = Friday 15:30 ET of the as-of week, moved to the next
+# business day if a federal holiday (or the day after Thanksgiving) falls between the as-of date
+# and that Friday. Twice-weekly regime (config/sources.yaml) = Mon -> Wed, Wed -> Fri.
+# Only release TIMES live here. Times are America/New_York.
+# Twice-weekly regime: CFTC's published 2027 schedule marks only Wed-Fri holiday weeks as delayed
+# (2027-01-04, 06-21, 11-15, 11-29, 12-27); the rule reproduces every one of those dates.
+# Weekly regime: rule checked against CFTC notices from 2025 on. Earlier periods (e.g. the 2018-19
+# shutdown backlog) get basis release_calendar_rule_unverified, and so do weekly-regime weeks
+# with a Monday holiday or a Monday as-of date, which no cited source covers (calendar.py).
+rule_verified_from: 2025-01-01
+overrides:
+  - { period: 2025-01-07, actual_et: "2025-01-13 15:30",
+      note: "Offices closed Thu 2025-01-09 (national day of mourning); CFTC announcement 2025-01-07" }
+  # 2025 shutdown: no reports Oct 1 - Nov 12, then the backlog was published on the catch-up
+  # schedule in CFTC press release 9147-25 (accelerated version of 9138-25). Only the first row
+  # has a stated time (15:30 ET); the rest use the standard 15:30 ET.
+  - { period: 2025-09-30, actual_et: "2025-11-19 15:30", note: "Shutdown catch-up (CFTC 9138-25/9147-25)" }
+  - { period: 2025-10-07, actual_et: "2025-11-21 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
+  - { period: 2025-10-14, actual_et: "2025-11-25 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
+  - { period: 2025-10-21, actual_et: "2025-12-02 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
+  - { period: 2025-10-28, actual_et: "2025-12-05 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
+  - { period: 2025-11-04, actual_et: "2025-12-09 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
+  - { period: 2025-11-10, actual_et: "2025-12-10 15:30", note: "Shutdown catch-up; Monday as-of (Veterans Day) (CFTC 9147-25)" }
+  - { period: 2025-11-18, actual_et: "2025-12-12 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
+  - { period: 2025-11-25, actual_et: "2025-12-15 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
+  - { period: 2025-12-02, actual_et: "2025-12-17 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
+  - { period: 2025-12-09, actual_et: "2025-12-19 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
+  - { period: 2025-12-16, actual_et: "2025-12-23 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
+  - { period: 2025-12-23, actual_et: "2025-12-29 15:30", note: "Normal schedule resumes (CFTC 9147-25)" }

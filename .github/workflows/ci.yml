@@ -7,6 +7,25 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      # Same image as docker-compose.yml, so the DB-level guards (NOT NULL / CHECK on
+      # available_at) are tested on every push, not only on a laptop with `make up`.
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: wti_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d wti_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/wti_ci
+      REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

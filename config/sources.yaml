@@ -1,0 +1,45 @@
+# config/sources.yaml — what Phase 1 loads and each source's publish-time rule (DESIGN.md §2.2, §3).
+# All clock times are America/New_York; the code converts them to UTC with DST handled.
+
+fred_prices:
+  # available_at = market time the price was struck on that date (not FRED's posting time).
+  DCOILWTICO:   { close_et: "14:30", note: "WTI spot; treated as the daily settlement close (§2.2)" }
+  DCOILBRENTEU: { close_et: "14:30", note: "Brent spot; treated as daily close" }
+  DGASNYH:      { close_et: "14:30", note: "NY Harbor gasoline; NYMEX settle time" }
+  DHOILNYH:     { close_et: "14:30", note: "NY Harbor heating oil; NYMEX settle time" }
+  SP500:        { close_et: "16:00", note: "4 pm cash close: AFTER the 14:30 window close" }
+  VIXCLS:       { close_et: "16:15", note: "VIX close: AFTER the 14:30 window close" }
+  OVXCLS:       { close_et: "16:15", note: "OVX close: AFTER the 14:30 window close" }
+  DTWEXBGS:     { close_et: "12:00", note: "Broad dollar index from noon NY rates. Caveat: a
+    Fed-computed index published weekly and revised when trade weights update; stored values
+    are current, not first-release, and no one saw this number live at noon." }
+
+alfred_macro:
+  # available_at = ALFRED first-vintage date (realtime_start) + the release's official clock time.
+  # frequency sets the period an observation describes (its period_end).
+  CPIAUCSL: { release_et: "08:30", frequency: monthly, title: "CPI, all items (BLS)" }
+  CPILFESL: { release_et: "08:30", frequency: monthly, title: "Core CPI (BLS)" }
+  PAYEMS:   { release_et: "08:30", frequency: monthly, title: "Nonfarm payrolls (BLS)" }
+  UNRATE:   { release_et: "08:30", frequency: monthly, title: "Unemployment rate (BLS)" }
+  ICSA:     { release_et: "08:30", frequency: weekly_sat, title: "Initial jobless claims (DOL)" }
+  # FOMC statements come out at 14:00 ET. ALFRED dates this daily series by effective date, so its
+  # first vintage is on or after the announcement: stamping it 14:00 on that date is never early.
+  DFEDTARU: { release_et: "14:00", frequency: daily, title: "Fed funds target, upper bound (FOMC)" }
+
+eia_weekly:
+  # Weekly Petroleum Status Report. Period = week ending Friday; time from the release calendar.
+  WCESTUS1:              { title: "US commercial crude stocks excl. SPR" }
+  W_EPC0_SAX_YCUOK_MBBL: { title: "Cushing, OK crude stocks" }
+  WGTSTUS1:              { title: "US total motor gasoline stocks" }
+  WDISTUS1:              { title: "US distillate fuel oil stocks" }
+  WPULEUS3:              { title: "Refinery utilisation, % of operable capacity" }
+  WCRFPUS2:              { title: "US crude field production" }
+  WCRNTUS2:              { title: "US crude net imports incl. SPR" }
+
+cftc_cot:
+  dataset: 72hh-3qpy               # Disaggregated, futures only (CFTC public reporting API)
+  contract_market_code: "067651"   # WTI (NYMEX)
+  release_et: "15:30"
+  # From this as-of date CFTC publishes twice weekly (Mon data -> Wed, Wed data -> Fri).
+  # Before it: one report a week, as-of Tuesday -> Friday.
+  twice_weekly_from: 2026-12-14
