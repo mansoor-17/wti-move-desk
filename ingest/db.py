@@ -77,11 +77,23 @@ class LoadStats:
 
 def _log(conn, table, key, kind, *, stored=None, seen=None, s_at=None, n_at=None, s_b=None,
          n_b=None) -> None:  # fmt: skip
+    row = (table, key, kind, stored, seen, s_at, n_at, s_b, n_b)
+    # These two kinds change nothing stored, so the same difference shows up again on every run.
+    # Skip it when it repeats the last one logged; a value that flips back is still recorded.
+    if kind in ("value", "time_earlier_ignored"):
+        last = conn.execute(
+            "SELECT table_name, row_key, kind, stored_value, seen_value, stored_available_at,"
+            " seen_available_at, stored_basis, seen_basis FROM revisions_seen"
+            " WHERE table_name = %s AND row_key = %s AND kind = %s ORDER BY id DESC LIMIT 1",
+            (table, key, kind),
+        ).fetchone()
+        if last == row:
+            return
     conn.execute(
         "INSERT INTO revisions_seen (table_name, row_key, kind, stored_value, seen_value,"
         " stored_available_at, seen_available_at, stored_basis, seen_basis)"
         " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-        (table, key, kind, stored, seen, s_at, n_at, s_b, n_b),
+        row,
     )
 
 
@@ -206,32 +218,61 @@ def _basis_updater(conn, evidence_id: str, basis: str):
     )
 
 
+# Evidence sources timed by a release calendar. The one place that lists them.
 CALENDAR_OF = {"eia": "eia_wpsr", "cftc": "cftc_cot"}
+UNVERIFIED = "release_calendar_rule_unverified"
+
+
+def _entry_or_none(calendar_source: str, period) -> CalendarEntry | None:
+    """The current files' answer; None when they can't time the period. A broken file raises."""
+    from ingest import calendar  # local import: calendar imports nothing from db
+
+    try:
+        return calendar.entry(calendar_source, period)
+    except calendar.UntimeablePeriod:
+        return None
+
+
+def _refresh_stored_calendar(conn) -> None:
+    """Bring every stored calendar entry in line with the current files. An entry the files can
+    no longer time is deleted: left behind, it would look like a trusted release time."""
+    for source, period in conn.execute("SELECT source, period FROM release_calendar").fetchall():
+        e = _entry_or_none(source, period)
+        if e is None:
+            conn.execute(
+                "DELETE FROM release_calendar WHERE source = %s AND period = %s", (source, period)
+            )
+        else:
+            upsert_calendar(conn, [e], commit=False)
 
 
 def restamp(conn: psycopg.Connection) -> LoadStats:
     """Re-apply the current release calendar to stored EIA/COT rows, without re-downloading.
 
-    Same rule as a reload: times only move later, less-trusted labels win, everything logged.
+    Same rule as a reload: times only move later, everything logged. The label follows the files;
+    when an earlier time is ignored, only a less-trusted label is taken.
     So a new override takes effect on `ingest calendar`, not only after the next `ingest load`.
+    All or nothing: a broken calendar file raises before any change, and the commit is last.
     """
-    from ingest import calendar  # local import: calendar imports nothing from db
+    from ingest import calendar
 
+    calendar.validate()
     stats = LoadStats()
+    _refresh_stored_calendar(conn)
     rows = conn.execute(
-        "SELECT evidence_id, source, period_end, value, available_at, available_at_basis"
-        " FROM evidence WHERE source IN ('eia', 'cftc')"
+        "SELECT evidence_id, source, period_end, value, available_at, available_at_basis,"
+        " payload_json FROM evidence WHERE source = ANY(%s)",
+        (list(CALENDAR_OF),),
     ).fetchall()
-    for evidence_id, source, period_end, value, s_at, s_basis in rows:
-        try:
-            e = calendar.entry(CALENDAR_OF[source], period_end)
-        except ValueError:
+    for evidence_id, source, period_end, value, s_at, s_basis, payload in rows:
+        e = _entry_or_none(CALENDAR_OF[source], period_end)
+        if e is None:
             # The calendar can no longer time this row. Keep the time (never move it earlier),
             # but mark it unverified so later phases refuse days that depend on it.
-            if s_basis != "release_calendar_rule_unverified":
-                _basis_updater(conn, evidence_id, "release_calendar_rule_unverified")()
+            if s_basis != UNVERIFIED:
+                _basis_updater(conn, evidence_id, UNVERIFIED)()
                 _log(conn, "evidence", evidence_id, "basis_relabelled", s_at=s_at, n_at=s_at,
-                     s_b=s_basis, n_b="release_calendar_rule_unverified")  # fmt: skip
+                     s_b=s_basis, n_b=UNVERIFIED)  # fmt: skip
             stats.untimeable += 1
             continue
         upsert_calendar(conn, [e], commit=False)  # every stored row gets its calendar entry
@@ -247,20 +288,60 @@ def restamp(conn: psycopg.Connection) -> LoadStats:
         _reconcile(conn, stats, "evidence", evidence_id, (value, s_at, s_basis),
                    (value, n_at, n_basis), update,
                    _basis_updater(conn, evidence_id, n_basis))  # fmt: skip
+        # The note explains the release time, so it follows the time. When an earlier time was
+        # ignored, the stored time stays and so does its note.
+        if n_at >= s_at and payload.get("release_note") != e.note:
+            conn.execute(
+                "UPDATE evidence SET payload_json = %s WHERE evidence_id = %s",
+                (Jsonb({**payload, "release_note": e.note}), evidence_id),
+            )
     conn.commit()
     return stats
 
 
-def calendar_inconsistencies(conn: psycopg.Connection) -> int:
-    """Stored EIA/COT rows public EARLIER than their calendar entry, or with no calendar entry
-    at all (unchecked counts as wrong). Must be 0."""
-    return conn.execute(
-        "SELECT count(*) FROM evidence e LEFT JOIN release_calendar c"
-        " ON c.source = CASE e.source WHEN 'eia' THEN 'eia_wpsr' WHEN 'cftc' THEN 'cftc_cot' END"
-        " AND c.period = e.period_end"
-        " WHERE e.source IN ('eia', 'cftc')"
-        " AND (c.period IS NULL OR e.available_at < coalesce(c.actual_at, c.scheduled_at))"
-    ).fetchone()[0]
+@dataclass(frozen=True)
+class CalendarCheck:
+    """Stored rows vs the CURRENT calendar files (not vs the stored copy, which can be stale)."""
+
+    early: int = 0  # public earlier than the calendar says: a leak
+    overtrusted: int = 0  # label more trusted than the calendar's
+    missing: int = 0  # row with no stored calendar entry
+    stale: int = 0  # stored calendar entry that no longer matches the files
+    untimeable: int = 0  # the calendar can't time the row; fine once labelled unverified
+    later: int = 0  # public later than the files say: safe, but may mean an override was lost
+
+    @property
+    def ok(self) -> bool:
+        return not (self.early or self.overtrusted or self.missing or self.stale)
+
+
+def check_calendar(conn: psycopg.Connection) -> CalendarCheck:
+    """Read-only. The four counts in `ok` must be 0; `ingest calendar` fixes them."""
+    stored = {
+        (source, period): rest
+        for source, period, *rest in conn.execute(
+            "SELECT source, period, scheduled_at, actual_at, basis FROM release_calendar"
+        )
+    }
+    stale = 0
+    for (source, period), rest in stored.items():
+        e = _entry_or_none(source, period)
+        stale += e is None or rest != [e.scheduled_at, e.actual_at, e.basis]
+
+    early = overtrusted = missing = untimeable = later = 0
+    for source, period, available_at, basis in conn.execute(
+        "SELECT source, period_end, available_at, available_at_basis FROM evidence"
+        " WHERE source = ANY(%s)",
+        (list(CALENDAR_OF),),
+    ).fetchall():
+        key = (CALENDAR_OF[source], period)
+        e = _entry_or_none(*key)
+        untimeable += e is None
+        early += e is not None and available_at < e.available_at
+        later += e is not None and available_at > e.available_at
+        missing += e is not None and key not in stored
+        overtrusted += TRUST.get(basis, 0) > (TRUST[UNVERIFIED] if e is None else TRUST[e.basis])
+    return CalendarCheck(early, overtrusted, missing, stale, untimeable, later)
 
 
 def upsert_calendar(

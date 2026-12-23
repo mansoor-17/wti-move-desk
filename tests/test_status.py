@@ -21,6 +21,7 @@ def test_status_labels_rows_relative_to_window(conn):
         {"period": "2026-03-06", "value": "3"},  # public Wed 2026-03-11: AFTER
     ]
     db.insert_evidence(conn, eia.parse("WCESTUS1", data))
+    # Only one of the three weeks has a stored calendar entry: the check must say so.
     db.upsert_calendar(conn, [calendar.entry("eia_wpsr", date(2026, 2, 27))])
 
     out = status_report(conn, date(2026, 3, 4))
@@ -32,3 +33,6 @@ def test_status_labels_rows_relative_to_window(conn):
     assert "2026-03-06" in lines["AFTER"]
     wti = [line for line in out.splitlines() if line.strip().startswith("DCOILWTICO")]
     assert any(" IN " in w and "2026-03-04" in w for w in wti)
+    assert "2 rows with no stored calendar entry" in out
+    db.restamp(conn)
+    assert "calendar check: OK" in status_report(conn, date(2026, 3, 4))

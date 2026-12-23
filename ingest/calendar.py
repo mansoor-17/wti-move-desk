@@ -19,10 +19,18 @@ import holidays as holidays_lib
 
 from ingest import config
 from ingest.models import CalendarEntry
-from ingest.timeutil import NY, et_to_utc, start_of_day_et
+from ingest.timeutil import NY, WINDOW_CLOSE, et_to_utc, parse_hhmm, start_of_day_et
 
 EIA_STANDARD = "10:30"  # Wednesday
 EIA_SHIFTED = "12:00"  # Thursday in holiday weeks (EIA schedule page, 2026-2028 exceptions)
+
+
+class UntimeablePeriod(ValueError):
+    """No rule and no override says when this period was released.
+
+    Its own type, because the callers' safe answer (refuse the row, or keep it as unverified) is
+    wrong for a broken calendar file: that is a plain ValueError and must stop the run.
+    """
 
 
 @cache
@@ -53,7 +61,7 @@ def next_business_day(d: date) -> date:
 def eia_rule(week_ending: date) -> CalendarEntry:
     """Week ending Friday -> Wed 10:30 ET; a federal holiday Mon-Wed that week -> Thu 12:00 ET."""
     if week_ending.weekday() != 4:
-        raise ValueError(f"EIA weekly period must be a Friday, got {week_ending}")
+        raise UntimeablePeriod(f"EIA weekly period must be a Friday, got {week_ending}")
     monday = week_ending + timedelta(days=3)
     wednesday = monday + timedelta(days=2)
     if any(is_holiday(monday + timedelta(days=i)) for i in range(3)):
@@ -78,12 +86,14 @@ def cot_rule(as_of: date) -> CalendarEntry:
         # Mon data -> Wed, Wed data -> Fri. Anything else is unknown: refuse rather than guess.
         offsets = {0: 2, 2: 2}
         if as_of.weekday() not in offsets:
-            raise ValueError(f"COT as-of {as_of} is not a Mon/Wed in the twice-weekly regime")
+            raise UntimeablePeriod(f"COT as-of {as_of} is not a Mon/Wed in the twice-weekly regime")
         target = as_of + timedelta(days=offsets[as_of.weekday()])
     else:
         # Weekly: as-of Tuesday (Monday when Tuesday is a holiday) -> Friday of the same week.
         if as_of.weekday() not in (0, 1):
-            raise ValueError(f"COT as-of {as_of} is not a Tue (or holiday Mon) in weekly regime")
+            raise UntimeablePeriod(
+                f"COT as-of {as_of} is not a Tue (or holiday Mon) in weekly regime"
+            )
         target = as_of + timedelta(days=4 - as_of.weekday())
 
     # Processing days are the ones after the normal as-of day; a Tuesday holiday that moved the
@@ -116,31 +126,84 @@ def _parse_et(value: str) -> datetime:
     return et_to_utc(date.fromisoformat(day), clock)
 
 
+REQUIRED = {"period", "actual_et", "note"}
+FLAGS = {"earlier_than_rule", "irregular_period"}
+
+
+def _file(source: str) -> dict:
+    """The calendar file, with its shape checked. A misspelt key would otherwise read as "no
+    overrides", and rows would fall back to too-early rule times that look trusted."""
+    name = OVERRIDE_FILES[source]
+    data = config.load(name)
+    if set(data) != {"rule_verified_from", "overrides"} or not isinstance(data["overrides"], list):
+        raise ValueError(f"{name}: needs exactly rule_verified_from and a list called overrides")
+    for item in data["overrides"]:
+        if not REQUIRED <= set(item) <= REQUIRED | FLAGS:
+            raise ValueError(f"{name}: override {item} has missing or unknown keys")
+    return data
+
+
+def _is_date(value) -> bool:
+    return isinstance(value, date) and not isinstance(value, datetime)
+
+
+def _normal_cot_date(period: date) -> bool:
+    """Would CFTC normally use this as-of date? Stricter than cot_rule, which also accepts the
+    odd real Monday (2020-12-21); for an override, a plain Monday is most likely a typo."""
+    try:
+        cot_rule(period)
+    except UntimeablePeriod:
+        return False
+    weekly = period < config.sources()["cftc_cot"]["twice_weekly_from"]
+    return not weekly or period.weekday() == 1 or is_holiday(period + timedelta(days=1))
+
+
+def _flag(source: str, item: dict, name: str) -> bool:
+    value = item.get(name, False)
+    if not isinstance(value, bool):  # a quoted "false" would otherwise count as true
+        raise ValueError(f"{source} override {item['period']}: {name} must be true/false")
+    return value
+
+
 @cache
 def overrides(source: str) -> dict[date, tuple[datetime, str]]:
     """Verified exceptions, with guards so a typo can't silently move a release earlier."""
-    items = config.load(OVERRIDE_FILES[source]).get("overrides", [])
+    items = _file(source)["overrides"]
     out: dict[date, tuple[datetime, str]] = {}
     for item in items:
         period = item["period"]
         # A quoted period would load as a string and silently never match: refuse it.
-        if not isinstance(period, date) or isinstance(period, datetime):
+        if not _is_date(period):
             raise ValueError(f"{source} override period {period!r} must be an unquoted date")
         if period in out:
             raise ValueError(f"duplicate {source} override for {period}")
         actual = _parse_et(item["actual_et"])
         if actual < start_of_day_et(period):
             raise ValueError(f"{source} override for {period} is before the period itself")
-        try:
-            rule_at = RULES[source](period).scheduled_at
-        except ValueError:
-            rule_at = None
+        # An override for the wrong date is a likely typo, and a quiet one: the real row would keep
+        # its too-early rule time. EIA weeks always end on a Friday; an odd COT date must be
+        # declared.
+        irregular = _flag(source, item, "irregular_period")
+        if source == "eia_wpsr":
+            if period.weekday() != 4:
+                raise ValueError(f"{source} override period must be a Friday, got {period}")
+            rule_at = eia_rule(period).scheduled_at
+        elif _normal_cot_date(period):
+            if irregular:
+                raise ValueError(f"{source} {period} is a normal as-of date: drop irregular_period")
+            rule_at = cot_rule(period).scheduled_at
+        elif not irregular:
+            raise ValueError(
+                f"{source} override for {period} is not a normal as-of date; fix the date, or set"
+                " irregular_period: true with a cited note if that is what happened"
+            )
+        else:  # no rule: two days is the fastest CFTC ever publishes
+            release_et = config.sources()["cftc_cot"]["release_et"]
+            rule_at = et_to_utc(period + timedelta(days=2), release_et)
         # Earlier than the rule is legitimate only when a notice says so (CFTC once moved a
         # backlog up); it must be declared, so a typo can't make data public too early.
-        flag = item.get("earlier_than_rule", False)
-        if not isinstance(flag, bool):  # a quoted "false" would otherwise count as true
-            raise ValueError(f"{source} override {period}: earlier_than_rule must be true/false")
-        if rule_at is not None and actual < rule_at and flag is not True:
+        flag = _flag(source, item, "earlier_than_rule")
+        if actual < rule_at and flag is not True:
             raise ValueError(
                 f"{source} override for {period} is earlier than the rule; set"
                 " earlier_than_rule: true with a cited note if that is really what happened"
@@ -163,10 +226,23 @@ def _unverified_case(source: str, period: date) -> bool:
 
 
 def rule_verified_from(source: str) -> date:
-    value = config.load(OVERRIDE_FILES[source]).get("rule_verified_from")
-    if not isinstance(value, date):
+    value = _file(source)["rule_verified_from"]
+    if not _is_date(value):
         raise ValueError(f"{OVERRIDE_FILES[source]}: rule_verified_from must be an unquoted date")
     return value
+
+
+def validate() -> None:
+    """Raise if any calendar file or setting is broken. Called before anything is fetched or
+    changed, so a typo stops the run instead of quietly downgrading rows."""
+    cot = config.sources()["cftc_cot"]
+    if parse_hhmm(cot["release_et"]) <= WINDOW_CLOSE:
+        raise ValueError("cftc_cot.release_et must be after the 14:30 window close (DESIGN.md §3)")
+    if not _is_date(cot["twice_weekly_from"]) or cot["twice_weekly_from"].weekday() != 0:
+        raise ValueError("cftc_cot.twice_weekly_from must be an unquoted date, and a Monday")
+    for source in RULES:
+        overrides(source)
+        rule_verified_from(source)
 
 
 def entry(source: str, period: date) -> CalendarEntry:
@@ -185,7 +261,7 @@ def entry(source: str, period: date) -> CalendarEntry:
     actual, note = ov
     try:
         scheduled = RULES[source](period).scheduled_at
-    except ValueError:  # e.g. an irregular as-of weekday that only the override describes
+    except UntimeablePeriod:  # an irregular as-of date that only the override describes
         scheduled = actual
     return CalendarEntry(
         source=source,

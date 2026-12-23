@@ -8,6 +8,8 @@
 # Weekly regime: rule checked against CFTC notices from 2025 on. Earlier periods (e.g. the 2018-19
 # shutdown backlog) get basis release_calendar_rule_unverified, and so do weekly-regime weeks
 # with a Monday holiday or a Monday as-of date, which no cited source covers (calendar.py).
+# An override for a date that is not a normal as-of date is refused as a likely typo. If CFTC really
+# published such a report, add `irregular_period: true` and cite the notice.
 rule_verified_from: 2025-01-01
 overrides:
   - { period: 2025-01-07, actual_et: "2025-01-13 15:30",

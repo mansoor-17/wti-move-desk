@@ -199,3 +199,181 @@ def test_quoted_false_flag_refused(monkeypatch):
     _with_overrides(monkeypatch, [item])
     with pytest.raises(ValueError, match="true/false"):
         calendar.overrides("cftc_cot")
+
+
+# --- Phase 2 review: "can't time this" is not "the file is broken", and mistyped dates ------
+
+
+@pytest.mark.parametrize(
+    ("source", "period"),
+    [("eia_wpsr", date(2026, 2, 26)), ("cftc_cot", date(2026, 2, 26)),
+     ("cftc_cot", date(2026, 12, 15))],  # a Thursday, a Thursday, a Tuesday in the new regime
+)  # fmt: skip
+def test_period_no_rule_covers_has_its_own_error(source, period):
+    with pytest.raises(calendar.UntimeablePeriod):
+        calendar.entry(source, period)
+
+
+def test_broken_file_is_not_reported_as_untimeable(monkeypatch):
+    _with_overrides(monkeypatch, [{"period": "2026-02-27", "actual_et": "2026-03-05 12:00",
+                                   "note": "x"}])  # fmt: skip
+    with pytest.raises(ValueError) as e:
+        calendar.entry("eia_wpsr", date(2026, 2, 27))
+    assert not isinstance(e.value, calendar.UntimeablePeriod)
+
+
+@pytest.mark.parametrize(
+    ("source", "period", "match"),
+    [("eia_wpsr", date(2026, 2, 26), "Friday"),  # meant 2026-02-27
+     ("cftc_cot", date(2026, 2, 25), "irregular_period")],  # meant 2026-02-24
+)  # fmt: skip
+def test_override_for_a_mistyped_period_refused(monkeypatch, source, period, match):
+    _with_overrides(monkeypatch, [{"period": period, "actual_et": "2026-03-20 15:30",
+                                   "note": "typo"}])  # fmt: skip
+    with pytest.raises(ValueError, match=match):
+        calendar.overrides(source)
+
+
+def test_irregular_cot_period_accepted_only_when_declared(monkeypatch):
+    item = {"period": date(2026, 2, 25), "actual_et": "2026-03-20 15:30", "note": "real"}
+    _with_overrides(monkeypatch, [{**item, "irregular_period": True}])
+    assert at(calendar.entry("cftc_cot", date(2026, 2, 25))) == "Fri 2026-03-20 15:30"
+    calendar.overrides.cache_clear()
+    _with_overrides(monkeypatch, [{**item, "irregular_period": "true"}])
+    with pytest.raises(ValueError, match="true/false"):
+        calendar.overrides("cftc_cot")
+
+
+def test_irregular_flag_cannot_excuse_a_non_friday_eia_period(monkeypatch):
+    _with_overrides(monkeypatch, [{"period": date(2026, 2, 26), "actual_et": "2026-03-20 15:30",
+                                   "note": "x", "irregular_period": True}])  # fmt: skip
+    with pytest.raises(ValueError, match="Friday"):
+        calendar.overrides("eia_wpsr")
+
+
+def test_validate_accepts_the_committed_files():
+    calendar.validate()
+
+
+def test_validate_rejects_a_bad_verified_from(monkeypatch):
+    _with_overrides(monkeypatch, [])
+    from ingest import config
+
+    good = config.load
+    monkeypatch.setattr(
+        config,
+        "load",
+        lambda name: (
+            {"rule_verified_from": "2025-01-01", "overrides": []}
+            if name.startswith("calendars/")
+            else good(name)
+        ),
+    )
+    with pytest.raises(ValueError, match="rule_verified_from"):
+        calendar.validate()
+
+
+# --- Second Phase 2 review: valid-looking typos in the calendar files -----------------------
+
+
+def _with_file(monkeypatch, data):
+    from ingest import config
+
+    real = config.load
+    calendar.overrides.cache_clear()
+    monkeypatch.setattr(
+        config, "load", lambda name: data if name.startswith("calendars/") else real(name)
+    )
+
+
+GOOD = {"period": date(2026, 2, 24), "actual_et": "2026-03-20 15:30", "note": "x"}
+
+
+@pytest.mark.parametrize(
+    ("data", "match"),
+    [
+        ({"override": [GOOD]}, "exactly"),  # misspelt: would silently drop every override
+        ({}, "exactly"),
+        ({"overrides": None}, "exactly"),
+        ({"overrides": [], "extra": 1}, "exactly"),
+        ({"overrides": [{**GOOD, "earlier_then_rule": True}]}, "unknown keys"),
+        ({"overrides": [{"period": date(2026, 2, 24)}]}, "missing or"),
+        ({"overrides": [], "rule_verified_from": datetime(2025, 1, 1)}, "unquoted date"),
+    ],
+)
+def test_calendar_file_with_wrong_shape_refused(monkeypatch, data, match):
+    _with_file(monkeypatch, {"rule_verified_from": date(2025, 1, 1), **data})
+    with pytest.raises(ValueError, match=match):
+        calendar.validate()
+
+
+def test_yaml_with_a_repeated_key_refused(tmp_path, monkeypatch):
+    # Plain YAML keeps only the last block, silently dropping every override in the first.
+    from ingest import config
+
+    (tmp_path / "x.yaml").write_text("overrides: [1]\noverrides: [2]\n")
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+    config.load.cache_clear()
+    with pytest.raises(ValueError, match="overrides"):
+        config.load("x.yaml")
+    config.load.cache_clear()
+
+
+def test_cot_monday_override_without_tuesday_holiday_refused(monkeypatch):
+    # Meant Tue 2026-02-24. Mon 2025-11-10 (Veterans Day Tuesday) in the real file still passes.
+    _with_overrides(monkeypatch, [{**GOOD, "period": date(2026, 2, 23)}])
+    with pytest.raises(ValueError, match="irregular_period"):
+        calendar.overrides("cftc_cot")
+
+
+def test_irregular_override_cannot_be_implausibly_early(monkeypatch):
+    item = {**GOOD, "period": date(2026, 2, 25), "irregular_period": True}
+    _with_overrides(monkeypatch, [{**item, "actual_et": "2026-02-25 00:30"}])
+    with pytest.raises(ValueError, match="earlier than"):
+        calendar.overrides("cftc_cot")
+
+
+def test_irregular_flag_on_a_normal_date_refused(monkeypatch):
+    _with_overrides(monkeypatch, [{**GOOD, "irregular_period": True}])
+    with pytest.raises(ValueError, match="normal as-of date"):
+        calendar.overrides("cftc_cot")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"release_et": "05:30"},  # would make COT public before that day's 14:30 cutoff
+        {"release_et": "15.30"},
+        {"twice_weekly_from": date(2026, 2, 14)},  # meant 2026-12-14; this is a Saturday
+        {"twice_weekly_from": "2026-12-14"},
+    ],
+)
+def test_bad_cot_settings_refused(monkeypatch, change):
+    from ingest import config
+
+    src = config.sources()
+    monkeypatch.setattr(
+        config, "sources", lambda: {**src, "cftc_cot": {**src["cftc_cot"], **change}}
+    )
+    with pytest.raises(ValueError):
+        calendar.validate()
+
+
+def test_dates_that_decide_trust_are_pinned():
+    """Changing one of these re-labels or re-times many rows: do it on purpose, here too."""
+    from ingest import config
+
+    assert config.sources()["cftc_cot"]["twice_weekly_from"] == date(2026, 12, 14)
+    assert calendar.rule_verified_from("cftc_cot") == date(2025, 1, 1)
+    assert calendar.rule_verified_from("eia_wpsr") == date(2024, 12, 27)
+    assert len(calendar.overrides("cftc_cot")) == 14
+    assert len(calendar.overrides("eia_wpsr")) == 2
+
+
+def test_cot_loader_does_not_report_a_broken_file_as_a_refused_row(monkeypatch):
+    from ingest.sources import cot
+
+    _with_overrides(monkeypatch, [{**GOOD, "period": "2026-02-24"}])
+    rec = {"cftc_contract_market_code": "067651", "report_date_as_yyyy_mm_dd": "2026-02-24"}
+    with pytest.raises(ValueError, match="unquoted date"):
+        cot.parse([rec])

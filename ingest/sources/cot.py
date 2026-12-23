@@ -55,7 +55,7 @@ def parse(records: list[dict[str, Any]]) -> tuple[list[EvidenceRow], list[str]]:
         as_of = date.fromisoformat(rec["report_date_as_yyyy_mm_dd"][:10])
         try:
             release = calendar.entry("cftc_cot", as_of)
-        except ValueError as e:
+        except calendar.UntimeablePeriod as e:
             refused.append(f"{as_of}: {e}")
             continue
         fields = {k: _num(rec.get(v)) for k, v in FIELDS.items()}

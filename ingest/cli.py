@@ -101,12 +101,31 @@ def status_report(conn, day: date) -> str:
     ).fetchall()
     out.append("")
     out.append("rows stored: " + ", ".join(f"{k}={v}" for k, v in counts))
-    bad = db.calendar_inconsistencies(conn)
-    out.append(
-        f"calendar check: {bad} EIA/COT rows public earlier than their calendar entry"
-        + (" (OK)" if bad == 0 else "  <-- run `ingest calendar` to restamp")
-    )
+    out += calendar_lines(db.check_calendar(conn))
     return "\n".join(out)
+
+
+def calendar_lines(c: db.CalendarCheck) -> list[str]:
+    out = ["calendar check: " + ("OK" if c.ok else "PROBLEMS  <-- run `ingest calendar` to fix")]
+    for n, what in (
+        (c.early, "rows public EARLIER than the calendar files say (would leak)"),
+        (c.overtrusted, "rows with a more trusted label than the calendar files give"),
+        (c.missing, "rows with no stored calendar entry"),
+        (c.stale, "stored calendar entries that no longer match the calendar files"),
+    ):
+        if n:
+            out.append(f"  {n} {what}")
+    if c.untimeable:
+        out.append(
+            f"  note: {c.untimeable} rows the calendar can't time; kept only as unverified"
+            " (needs a cited override, not a re-run)"
+        )
+    if c.later:
+        out.append(
+            f"  note: {c.later} rows public LATER than the calendar files say; safe, but check"
+            " that no override was removed by mistake"
+        )
+    return out
 
 
 def _phase_rows(out, conn, base_sql, key, series, w: Window, width: int = 12) -> None:
@@ -144,7 +163,16 @@ def build_calendar(start: date, end: date) -> list[CalendarEntry]:
     return entries
 
 
+def update_calendar(conn, start: date, end: date) -> tuple[list[CalendarEntry], db.LoadStats]:
+    """Store the calendar and restamp rows in ONE transaction, so a crash can't leave rows with
+    times the stored calendar already contradicts."""
+    entries = build_calendar(start, end)
+    db.upsert_calendar(conn, entries, commit=False)
+    return entries, db.restamp(conn)  # restamp commits
+
+
 def cmd_load(conn, what: str, start: date, end: date) -> None:
+    calendar.validate()  # a broken calendar file stops the run before anything is fetched
     src = config.sources()
     if what in ("fred", "all"):
         from ingest.sources import fred
@@ -168,8 +196,7 @@ def cmd_load(conn, what: str, start: date, end: date) -> None:
         print(f"cftc   {'067651':<24} {db.insert_evidence(conn, rows)} refused={len(refused)}")
         for r in refused:
             print(f"  REFUSED (no known release time, not guessed): {r}")
-    db.upsert_calendar(conn, build_calendar(start, end))
-    print(f"restamp  {db.restamp(conn)}")
+    print(f"restamp  {update_calendar(conn, start, end)[1]}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -191,11 +218,10 @@ def main(argv: list[str] | None = None) -> int:
             applied = db.migrate(conn)
             print("applied: " + (", ".join(applied) or "nothing (up to date)"))
         elif args.cmd == "calendar":
-            entries = build_calendar(args.start, args.end)
-            n = db.upsert_calendar(conn, entries)
+            entries, stats = update_calendar(conn, args.start, args.end)
             overridden = [e for e in entries if e.basis == "release_calendar_override"]
-            print(f"stored {n} calendar entries ({len(overridden)} verified overrides)")
-            print(f"restamped stored rows: {db.restamp(conn)}")
+            print(f"stored {len(entries)} calendar entries ({len(overridden)} verified overrides)")
+            print(f"restamped stored rows: {stats}")
             for e in overridden:
                 print("  " + calendar.describe(e))
         elif args.cmd == "load":
