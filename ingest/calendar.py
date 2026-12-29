@@ -282,6 +282,17 @@ def eia_periods(start: date, end: date) -> list[date]:
     return out
 
 
+def cot_periods(start: date, end: date) -> list[date]:
+    cutover = config.sources()["cftc_cot"]["twice_weekly_from"]
+    out, d = [], start
+    while d <= end:
+        if (d < cutover and d.weekday() == 1) or (d >= cutover and d.weekday() in (0, 2)):
+            out.append(d)
+        d += timedelta(days=1)
+    out += [p for p in overrides("cftc_cot") if start <= p <= end and p not in out]
+    return sorted(out)
+
+
 def describe(e: CalendarEntry) -> str:
     when = e.available_at.astimezone(NY)
     return f"{e.source} {e.period} -> {when:%a %Y-%m-%d %H:%M} ET ({e.basis})"

@@ -7,10 +7,19 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "holidays>=0.111",
     "httpx>=0.29.0",
+    "numpy>=2.0",
     "psycopg[binary]>=3.3.10",
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.4",
     "pyyaml>=6.0.5",
+]
+
+# Loading and grouping news (Phase 2). Heavy, so optional: `uv sync --extra news`.
+[project.optional-dependencies]
+news = [
+    "google-cloud-bigquery>=3.30",
+    "sentence-transformers>=5.0",
+    "torch>=2.6",
 ]
 
 [dependency-groups]
@@ -28,6 +37,15 @@ packages = ["ingest", "gateway", "fingerprint", "agents", "policies", "evals", "
 
 [tool.uv]
 package = true
+
+# CPU-only PyTorch: the default Linux build pulls in gigabytes of GPU libraries.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
 
 [tool.ruff]
 line-length = 100

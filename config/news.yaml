@@ -1,0 +1,81 @@
+# config/news.yaml — how news is chosen and grouped (DESIGN.md §3, §10.4). Tuned on the dev days in
+# config/eval_days.yaml only. The filter's version is a fingerprint of its lists, so any change here
+# makes `ingest news` ask for affected days to be reloaded.
+
+oil_filter:
+  # Kept when the title has one of these. "Oil" on its own is not enough (olive oil, oil paintings).
+  clear_phrases:
+    - crude oil
+    - oil (price|prices|future|futures|market|markets|output|supply|supplies|export|exports)
+    - oil (import|imports|demand|production|stocks|inventories|stockpiles|tanker|tankers|sanctions)
+    - oil (falls?|rises?|drops?|slips?|gains?|jumps?|climbs?|settles?|steady|steadies|extends?)
+    - oil (holds?|edges?|surges?|slides?|tumbles?|rebounds?|dips?|eases?|rallies|plunges?)
+    - (russian|iranian|venezuelan|saudi|iraqi|libyan) (oil|crude)
+    - opec
+    - wti
+    - brent (crude|oil|futures|falls?|rises?|drops?|settles?)
+    - petroleum
+    - strait of hormuz
+    - oil refiner(y|ies)
+    - crude (inventories|stockpiles|stocks|futures|prices|exports|imports|output|production)
+  # Kept when the title has one of these AND GDELT tagged the article with an oil theme.
+  words_needing_a_theme:
+    - oil
+    - crude
+    - brent
+    - gasoline
+    - diesel
+    - refiner(y|ies)
+    - barrels?
+    - hormuz
+    - pipelines?
+    - tankers?
+    - sanctions?
+    - tariffs?
+    - iran(ian)?
+    - israeli?
+    - russian?
+    - ukrain(e|ian)
+    - saudi
+    - iraqi?
+    - libyan?
+    - venezuelan?
+    - houthis?
+    - red sea
+    - hurricane
+  themes: [ECON_OILPRICE, ENV_OIL]
+
+embedding:
+  # Runs locally. The revision is pinned, so the same headline always gets the same numbers.
+  model: sentence-transformers/all-MiniLM-L6-v2
+  revision: 1110a243fdf4706b3f48f1d95db1a4f5529b4d41
+
+stories:
+  same_story_similarity: 0.90      # see docs/notes/news-limits.md
+  # Joining a story from BEFORE the window makes an article background, not a candidate. That could
+  # hide a real cause, so it needs near-identical wording. Otherwise: a candidate, low novelty.
+  old_story_similarity: 0.95
+  same_story_hours: 48             # after this, a copy starts a new (low-novelty) story
+  lookback_trading_days: 5         # how far back novelty looks before the window opens
+  # Headlines whose first direction words disagree are never merged ("oil rises" / "oil falls").
+  up: [rise, rises, rose, rising, gain, gains, gained, jump, jumps, jumped, climb, climbs, climbed,
+       surge, surges, surged, soar, soars, soared, rally, rallies, rallied, rebound, rebounds,
+       rebounded, higher, up, increase, increases, increased, build, builds, raise, raises, raised,
+       hike, hikes, hiked, advance, advances, advanced, boost, boosts, boosted, lift, lifts, lifted]
+  down: [fall, falls, fell, falling, drop, drops, dropped, slip, slips, slipped, slide, slides, slid,
+         tumble, tumbles, tumbled, sink, sinks, sank, plunge, plunges, plunged, dip, dips, dipped,
+         ease, eases, eased, lower, lowers, lowered, down, decrease, decreases, decreased, decline,
+         declines, declined, draw, draws, cut, cuts, retreat, retreats, retreated, reduce, reduces,
+         reduced]
+  # A threat and the act itself are never merged: the act would inherit the threat's earlier date
+  # and look like old news.
+  threat: [threat, threats, threaten, threatens, threatened, threatening, warns, warned, vows,
+           vowed, may, could, might, weighs, considers, considering, mulls, plans, planning,
+           proposes, hints]
+  act: [imposes, imposed, slaps, slapped, signs, signed, orders, ordered, approves, approved,
+        agrees, agreed, doubles, doubled, hikes, hiked, raises, raised, hits, launches, launched,
+        begins, starts, started, halts, halted, bans, banned]
+  # "Oil rises as X" (a market reaction) is never merged with X itself: a market word followed
+  # within two words by a movement word.
+  market: [oil, crude, brent, wti, price, prices, futures, stocks, shares, markets, market, rupee]
+  flat: [steady, steadies, stable, unchanged, stagnate, stagnates, settle, settles, mixed, holds]

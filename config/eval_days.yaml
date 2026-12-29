@@ -1,0 +1,7 @@
+# config/eval_days.yaml — the only days that prompts, word lists and limits may be tuned on
+# (DESIGN.md §7.1, CLAUDE.md rule 9). All fall before the test window opens on 2025-09-01.
+dev: [2025-07-30, 2025-08-01, 2025-08-04, 2025-08-06, 2025-08-13]
+test_window_opens: 2025-09-01
+# Inside the test window, but already looked at while building (Phase 1 examples, the GDELT spike).
+# The Phase 6 sampler must not pick them.
+excluded_from_tests: [2026-03-04, 2026-03-05]

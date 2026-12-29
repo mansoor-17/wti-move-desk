@@ -111,7 +111,7 @@ It is a clue, not proof. Two causes on the same day blur it. The memo must say "
 | Positioning + macro | CFTC public reporting API | Commitments of Traders (COT) | Release calendar: Fri 15:30 ET. From 14 Dec 2026, twice weekly: Wed and Fri 15:30 ET (holiday shifts) | Data is older than its release: **Tuesday → Friday**, or from 14 Dec 2026 **Monday → Wednesday** and **Wednesday → Friday**. Always public after that day's 14:30 cutoff → can only explain the **next trading day onward** |
 | Positioning + macro | ALFRED (FRED's archive of past releases) | Inflation, jobs, Fed-related series | Official release date + release time (e.g. 08:30 ET) | Use the **first-release** value, never today's revised value |
 | News + geopolitics | GDELT GKG via BigQuery | Article metadata: URL, title, themes, tone | GDELT's first-seen timestamp | Later than true publication → errs on the safe side. GDELT gives metadata, not full text |
-| News + geopolitics | NHC (hurricane centre) advisories | Storm advisories | Advisory issue time | Parsing the archive may be fiddly → fallback is GDELT-only for storms |
+| News + geopolitics | NHC bulletins via Iowa State's archive (NHC's site blocks programs) | Storm advisories | Advisory issue time | Parsing the archive may be fiddly → fallback is GDELT-only for storms |
 | Cross-market | FRED series in 2.2 | Daily prices | **Market trading time**, not FRED's posting time | Traders saw the price live; FRED's 2-day lag doesn't matter for replay |
 
 **COT schedule note.** The 14 Dec 2026 start of twice-weekly reports is worked out from CFTC's December 2026 schedule and the dates in its data, not from a CFTC announcement that states it.
@@ -301,7 +301,7 @@ Cost habits: develop on the 5-day dev set; cache desk outputs so later steps can
   - 20 big-move days (|z_wti| > 2)
   - 5 quiet days (|z_wti| < 0.5) — correct answer: "no single cause"
   - 5 tricky days: same-day multi-event (EIA Wednesday + macro release), Mondays after weekend news, heavy reflexive-news days
-- **Separate 5-day dev set** for prompt tuning. **Never tune on test days.**
+- **Separate 5-day dev set** for prompt tuning: 30 Jul, 1 Aug, 4 Aug, 6 Aug and 13 Aug 2025 (`config/eval_days.yaml`). **Never tune on test days.**
 
 ### 7.2 Answer key (no human)
 1. **Two blind labelers** from different families (Claude Sonnet 5.5, DeepSeek Pro). Each reads post-mortems for each test day — EIA's weekly commentary ("This Week in Petroleum") and next-day news — and writes drivers with quoted sources. Hindsight is allowed: labels never reach the agents. They never see each other's output or the system's memos.

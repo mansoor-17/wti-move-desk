@@ -15,15 +15,19 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ingest.timeutil import ensure_utc, start_of_day_et
 
-# Keep in sync with the CHECK constraints in ingest/migrations/ (001, 002).
+# Keep in sync with the CHECK constraints in ingest/migrations/ (001-003).
 Basis = Literal[
     "market_close_rule",  # price struck at a known market time (config/sources.yaml)
     "alfred_vintage_release_time",  # ALFRED first-vintage date + official release clock time
     "release_calendar_rule",  # scheduled release computed by rule (weekday + holiday shifts)
     "release_calendar_rule_unverified",  # same rule, for a period it was never checked against
     "release_calendar_override",  # verified exception from the agency's own notices
+    "gdelt_first_seen",  # GDELT's batch stamp (docs/notes/gdelt-spike.md), never the page's time
+    "nhc_issue_time",  # the later of a bulletin's printed time and its sent time
 ]
-Source = Literal["fred", "alfred", "eia", "cftc"]
+Source = Literal["fred", "alfred", "eia", "cftc", "gdelt", "nhc"]
+# News sources have exactly one honest basis each, and no other source may use it.
+NEWS_BASIS = {"gdelt": "gdelt_first_seen", "nhc": "nhc_issue_time"}
 
 
 class _Row(BaseModel):
@@ -77,6 +81,15 @@ class EvidenceRow(_Row):
         # Data about a period can't be public before that period's last day has begun (ET).
         if self.available_at < start_of_day_et(self.period_end):
             raise ValueError("available_at is before the period it describes ended")
+        return self
+
+    @model_validator(mode="after")
+    def _news_basis(self) -> EvidenceRow:
+        used_by_news = self.available_at_basis in NEWS_BASIS.values()
+        if (self.source in NEWS_BASIS or used_by_news) and (
+            NEWS_BASIS.get(self.source) != self.available_at_basis
+        ):
+            raise ValueError(f"{self.source} rows can't use basis {self.available_at_basis}")
         return self
 
 

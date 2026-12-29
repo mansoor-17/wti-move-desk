@@ -23,7 +23,15 @@ def api_key(name: str) -> str:
 
 
 def get_json(url: str, params: dict[str, Any], attempts: int = 4) -> Any:
-    """GET -> parsed JSON. Errors name the host/path and status only, never the query string."""
+    return _get(url, params, attempts).json()
+
+
+def get_text(url: str, params: dict[str, Any], attempts: int = 4) -> str:
+    return _get(url, params, attempts).text
+
+
+def _get(url: str, params: dict[str, Any], attempts: int) -> httpx.Response:
+    """Errors name the host/path and status only, never the query string."""
     where = url.split("?")[0]
     problem = "no response"
     for i in range(attempts):
@@ -33,7 +41,7 @@ def get_json(url: str, params: dict[str, Any], attempts: int = 4) -> Any:
             problem = type(e).__name__
         else:
             if r.status_code == 200:
-                return r.json()
+                return r
             problem = f"HTTP {r.status_code}"
             try:  # FRED/EIA error messages describe the request, not the key
                 msg = r.json().get("error_message") or r.json().get("error")

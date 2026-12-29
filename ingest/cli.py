@@ -11,22 +11,20 @@ import argparse
 import sys
 from datetime import UTC, date, datetime, timedelta
 
-from ingest import calendar, config, db
+from ingest import calendar, config, db, missing
 from ingest.models import CalendarEntry
 from ingest.timeutil import NY, Window, previous_weekday, window_for
 
-WTI = "DCOILWTICO"
+NEWS = ("gdelt", "nhc", "news")  # loaded by UTC day; "news" is both
+LONG_AGO = date(2019, 1, 1)  # default start for the Phase 1 sources
 
 
 # --- status ---------------------------------------------------------------------------------
 
 
 def window_from_db(conn, day: date) -> tuple[Window, str]:
-    row = conn.execute(
-        "SELECT max(date) FROM prices WHERE series_id = %s AND date < %s", (WTI, day)
-    ).fetchone()
-    if row and row[0]:
-        return window_for(day, row[0]), f"previous WTI trading day from prices ({row[0]})"
+    if prev := missing.previous_price_day(conn, day):
+        return window_for(day, prev), f"previous WTI trading day from prices ({prev})"
     prev = previous_weekday(day)
     return window_for(day, prev), "no WTI prices loaded: previous weekday used (holidays ignored)"
 
@@ -43,6 +41,8 @@ def status_report(conn, day: date) -> str:
     w, how = window_from_db(conn, day)
     out = [f"WTI Move Desk — ingest status for {day} ({day:%A})", f"window ({how}):"]
     out += ["  " + line for line in w.describe()]
+    if holes := missing.wti_prices(conn, w.prev_trading_day, day - timedelta(days=1)):
+        out.append(f"  WRONG WINDOW: WTI price missing for {', '.join(map(str, holes))}")
     out.append(f"  as_of = {_fmt(w.end)}")
     out.append("")
     out.append("Legend: BEFORE = public before the window opened · IN = became public inside")
@@ -94,6 +94,9 @@ def status_report(conn, day: date) -> str:
                 width=22,
             )
 
+    out += news_lines(conn, w)
+    out += missing_lines(missing.releases(conn, w.end))
+
     counts = conn.execute(
         "SELECT 'prices', count(*) FROM prices UNION ALL"
         " SELECT source, count(*) FROM evidence GROUP BY source UNION ALL"
@@ -103,6 +106,11 @@ def status_report(conn, day: date) -> str:
     out.append("rows stored: " + ", ".join(f"{k}={v}" for k, v in counts))
     out += calendar_lines(db.check_calendar(conn))
     return "\n".join(out)
+
+
+def missing_lines(found: list[missing.Missing]) -> list[str]:
+    out = ["", "== official releases and WTI prices due by as_of but not stored =="]
+    return out + ([f"  {m}" for m in found] or ["  none"])
 
 
 def calendar_lines(c: db.CalendarCheck) -> list[str]:
@@ -146,20 +154,9 @@ def _phase_rows(out, conn, base_sql, key, series, w: Window, width: int = 12) ->
 # --- commands -------------------------------------------------------------------------------
 
 
-def cot_periods(start: date, end: date) -> list[date]:
-    cutover = config.sources()["cftc_cot"]["twice_weekly_from"]
-    out, d = [], start
-    while d <= end:
-        if (d < cutover and d.weekday() == 1) or (d >= cutover and d.weekday() in (0, 2)):
-            out.append(d)
-        d += timedelta(days=1)
-    out += [p for p in calendar.overrides("cftc_cot") if start <= p <= end and p not in out]
-    return sorted(out)
-
-
 def build_calendar(start: date, end: date) -> list[CalendarEntry]:
     entries = [calendar.entry("eia_wpsr", p) for p in calendar.eia_periods(start, end)]
-    entries += [calendar.entry("cftc_cot", p) for p in cot_periods(start, end)]
+    entries += [calendar.entry("cftc_cot", p) for p in calendar.cot_periods(start, end)]
     return entries
 
 
@@ -199,18 +196,128 @@ def cmd_load(conn, what: str, start: date, end: date) -> None:
     print(f"restamp  {update_calendar(conn, start, end)[1]}")
 
 
+def load_gdelt(conn, start: date, end: date) -> None:
+    """Day by day. Each finished day is committed, so a stopped run resumes where it was."""
+    from ingest.news import filter as oil_filter
+    from ingest.sources import gdelt
+
+    client = gdelt.make_client()
+    for i in range((end - start).days + 1):
+        day = start + timedelta(days=i)
+        if db.news_day_loaded(conn, "gdelt", day, oil_filter.version()):
+            print(f"gdelt  {day}  already loaded")
+            continue
+        stats, batches = gdelt.load_day(conn, client, day)
+        gap = "" if batches == gdelt.FULL_DAY else f"  <-- GDELT has only {batches} of 96 batches"
+        print(f"gdelt  {day}  {stats}{gap}", flush=True)
+    print(f"BigQuery this month: {db.bigquery_bytes_this_month(conn) / 1e9:.1f} GB logged")
+
+
+def load_nhc(conn, start: date, end: date) -> bool:
+    """False when the archive can't be reached: storms are then seen through GDELT only."""
+    from ingest.sources import nhc
+
+    try:
+        stats, refused = nhc.load(conn, start, end)
+    except nhc.ArchiveUnavailable as e:
+        print(f"nhc    NOT LOADED for {start}..{end}: {e}")
+        print("       Falling back to GDELT news only for storms (DESIGN.md §3). Re-run later.")
+        return False
+    print(f"nhc    {start}..{end}  {stats} refused={len(refused)}")
+    for r in refused:
+        print(f"  REFUSED (time can't be read, not guessed): {r}")
+    return True
+
+
+def cmd_load_news(conn, what: str, start: date, end: date) -> int:
+    if what in ("gdelt", "news"):
+        load_gdelt(conn, start, end)
+    ok = load_nhc(conn, start, end) if what in ("nhc", "news") else True
+    return 0 if ok or what == "news" else 1  # with GDELT loaded, a missing NHC is not a failure
+
+
+def news_lines(conn, w: Window) -> list[str]:
+    """Is the day's news complete? "Not loaded" must never look like "nothing happened"."""
+    from ingest.news import filter as oil_filter
+    from ingest.news import stories
+    from ingest.sources import nhc
+
+    rule = {"gdelt": oil_filter.version(), "nhc": nhc.LOAD_RULE}
+    out = ["", "== news =="]
+    n_days = (w.end.date() - w.start.date()).days + 1
+    need = [w.start.date() + timedelta(days=i) for i in range(n_days)]
+    for source, what in (("gdelt", "articles"), ("nhc", "hurricane bulletins")):
+        have = dict(
+            conn.execute(
+                "SELECT utc_day, batches_seen FROM source_loads WHERE source = %s"
+                " AND utc_day = ANY(%s) AND filter_version = %s",
+                (source, need, rule[source]),
+            ).fetchall()
+        )
+        n = conn.execute(
+            "SELECT count(*) FROM evidence WHERE source = %s AND available_at > %s"
+            " AND available_at <= %s",
+            (source, w.start, w.end),
+        ).fetchone()[0]
+        line = f"  {source:<6} {n} {what} in the window"
+        if missing := [str(d) for d in need if d not in have]:
+            line += f"  <-- NOT LOADED for {', '.join(missing)} (UTC)"
+        if short := [f"{d} ({b}/96)" for d, b in sorted(have.items()) if b is not None and b < 96]:
+            line += f"  <-- GDELT was partly down: {', '.join(short)}"
+        out.append(line)
+    try:
+        out.append(f"  stories {len(stories.candidates(conn, w.end))} candidates")
+    except stories.NewsNotReady as e:
+        out.append(f"  stories NOT READY: {e} (`ingest news --date {w.day}`)")
+    return out
+
+
+def news_report(conn, day: date, top: int) -> str:
+    from ingest.news import stories
+
+    build = conn.execute(
+        "SELECT window_start, as_of, lookback_start, articles FROM news_builds WHERE day = %s",
+        (day,),
+    ).fetchone()
+    start, as_of, since, n = build
+    found = stories.candidates(conn, as_of)
+    out = [
+        f"WTI Move Desk — news stories for {day} ({day:%A})",
+        f"  window  {_fmt(start)} -> as_of {_fmt(as_of)}",
+        f"  read    {n} articles since {_fmt(since)}; nothing after as_of",
+        f"  found   {len(found)} candidate stories first seen inside the window",
+        "",
+        "copies outlets novelty  first seen (ET)  story",
+    ]
+    for s in found[:top]:
+        out.append(
+            f"{s['articles']:>6} {s['outlets']:>7} {s['novelty']:>7.2f}"
+            f"  {s['available_at'].astimezone(NY):%a %d %b %H:%M}  {s['title'][:90]}"
+        )
+        if s["nearest_at"] and s["novelty"] < 0.3:
+            out.append(
+                f"{'':>23}  {s['nearest_at'].astimezone(NY):%a %d %b %H:%M}"
+                f"    earlier: {s['nearest_title'][:80]}"
+            )
+    return "\n".join(out)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="ingest", description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("migrate", help="apply SQL migrations")
     c = sub.add_parser("calendar", help="build and store the EIA/CFTC release calendars")
     lo = sub.add_parser("load", help="fetch a source and store rows with available_at")
-    lo.add_argument("what", choices=["fred", "alfred", "eia", "cot", "all"])
+    lo.add_argument("what", choices=["fred", "alfred", "eia", "cot", "all", *NEWS],
+                    help="all = Phase 1 sources; news = gdelt + nhc")  # fmt: skip
     for sp in (c, lo):
-        sp.add_argument("--start", type=date.fromisoformat, default=date(2019, 1, 1))
+        sp.add_argument("--start", type=date.fromisoformat, default=LONG_AGO)
         sp.add_argument("--end", type=date.fromisoformat, default=date.today())
     st = sub.add_parser("status", help="rows per source around a day's window")
     st.add_argument("--date", type=date.fromisoformat, required=True)
+    nw = sub.add_parser("news", help="group a day's news into stories, as seen at 14:30 ET")
+    nw.add_argument("--date", type=date.fromisoformat, required=True)
+    nw.add_argument("--top", type=int, default=25, help="how many stories to print")
     args = p.parse_args(argv)
 
     with db.connect() as conn:
@@ -224,8 +331,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"restamped stored rows: {stats}")
             for e in overridden:
                 print("  " + calendar.describe(e))
+        elif args.cmd == "load" and args.what in NEWS:
+            if args.start == LONG_AGO:
+                p.error("news needs --start (each GDELT day uses about 0.65 GB of BigQuery)")
+            return cmd_load_news(conn, args.what, args.start, args.end)
         elif args.cmd == "load":
             cmd_load(conn, args.what, args.start, args.end)
+        elif args.cmd == "news":
+            from ingest.news import stories
+
+            if args.date >= config.load("eval_days.yaml")["test_window_opens"]:
+                print(f"WARNING: {args.date} could be a test day. Don't tune anything on it.\n")
+            stories.build_day(conn, args.date)
+            print(news_report(conn, args.date, args.top))
         elif args.cmd == "status":
             print(status_report(conn, args.date))
     return 0

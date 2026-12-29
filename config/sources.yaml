@@ -1,6 +1,18 @@
 # config/sources.yaml — what Phase 1 loads and each source's publish-time rule (DESIGN.md §2.2, §3).
 # All clock times are America/New_York; the code converts them to UTC with DST handled.
 
+# `ingest status` expects every official release for periods from here on. (2 January, because the
+# COT report due that week is dated 31 December 2018, before the data we load.)
+history_from: 2019-01-02
+
+# Weekdays that are not yearly stock-exchange holidays but still have no WTI spot price (Columbus Day
+# and Veterans Day in some years, the day after Thanksgiving in others, one day of mourning). FRED lists each one as blank
+# (checked 2026-12-29). Any other weekday without a price is treated as a hole in our data. Before
+# adding a date, check that FRED shows it as "." rather than not listing it:
+# https://fred.stlouisfed.org/series/DCOILWTICO
+wti_blank_days: [2019-07-05, 2019-11-11, 2020-11-27, 2021-11-26, 2023-10-09, 2023-11-10,
+                 2024-10-14, 2024-11-11, 2025-01-09, 2025-10-13, 2025-11-11]
+
 fred_prices:
   # available_at = market time the price was struck on that date (not FRED's posting time).
   DCOILWTICO:   { close_et: "14:30", note: "WTI spot; treated as the daily settlement close (§2.2)" }
@@ -17,10 +29,16 @@ fred_prices:
 alfred_macro:
   # available_at = ALFRED first-vintage date (realtime_start) + the release's official clock time.
   # frequency sets the period an observation describes (its period_end).
-  CPIAUCSL: { release_et: "08:30", frequency: monthly, title: "CPI, all items (BLS)" }
-  CPILFESL: { release_et: "08:30", frequency: monthly, title: "Core CPI (BLS)" }
+  # never_published: months with no value at all, so `ingest status` doesn't call them missing.
+  # October 2025 was not collected because of the government shutdown, and won't be later:
+  # https://www.bls.gov/bls/2025-lapse-revised-release-dates.htm (PAYEMS for October does exist).
+  CPIAUCSL: { release_et: "08:30", frequency: monthly, title: "CPI, all items (BLS)",
+              never_published: [2025-10-31] }
+  CPILFESL: { release_et: "08:30", frequency: monthly, title: "Core CPI (BLS)",
+              never_published: [2025-10-31] }
   PAYEMS:   { release_et: "08:30", frequency: monthly, title: "Nonfarm payrolls (BLS)" }
-  UNRATE:   { release_et: "08:30", frequency: monthly, title: "Unemployment rate (BLS)" }
+  UNRATE:   { release_et: "08:30", frequency: monthly, title: "Unemployment rate (BLS)",
+              never_published: [2025-10-31] }
   ICSA:     { release_et: "08:30", frequency: weekly_sat, title: "Initial jobless claims (DOL)" }
   # FOMC statements come out at 14:00 ET. ALFRED dates this daily series by effective date, so its
   # first vintage is on or after the announcement: stamping it 14:00 on that date is never early.

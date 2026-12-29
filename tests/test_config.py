@@ -33,3 +33,11 @@ def test_model_profiles() -> None:
 
 def test_fingerprint_placeholder_exists() -> None:
     assert (CONFIG / "fingerprint.yaml").is_file()
+
+
+def test_dev_days_are_outside_the_test_window() -> None:
+    days = load("eval_days.yaml")
+    assert len(days["dev"]) == 5
+    assert max(days["dev"]) < days["test_window_opens"]
+    # Already looked at while building, so they can't be fair test days.
+    assert {str(d) for d in days["excluded_from_tests"]} == {"2026-03-04", "2026-03-05"}

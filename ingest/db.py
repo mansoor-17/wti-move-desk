@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from pathlib import Path
 
 import psycopg
@@ -66,6 +66,9 @@ class LoadStats:
     earlier_ignored: int = 0  # an earlier available_at: never applied (could leak), logged
     untimeable: int = 0  # restamp: calendar can no longer time the row -> labelled unverified
 
+    def __add__(self, other: LoadStats) -> LoadStats:
+        return LoadStats(*(a + b for a, b in zip(astuple(self), astuple(other), strict=True)))
+
     def __str__(self) -> str:
         return (
             f"inserted={self.inserted} value_revisions={self.value_revisions}"
@@ -103,6 +106,8 @@ TRUST = {
     "release_calendar_rule": 1,
     "market_close_rule": 1,
     "alfred_vintage_release_time": 1,
+    "gdelt_first_seen": 1,
+    "nhc_issue_time": 1,
     "release_calendar_override": 2,
 }
 
@@ -179,7 +184,9 @@ def insert_prices(conn: psycopg.Connection, rows: Iterable[PriceRow]) -> LoadSta
     return stats
 
 
-def insert_evidence(conn: psycopg.Connection, rows: Iterable[EvidenceRow]) -> LoadStats:
+def insert_evidence(
+    conn: psycopg.Connection, rows: Iterable[EvidenceRow], commit: bool = True
+) -> LoadStats:
     stats = LoadStats()
     for r in rows:
         cur = conn.execute(
@@ -199,6 +206,13 @@ def insert_evidence(conn: psycopg.Connection, rows: Iterable[EvidenceRow]) -> Lo
         ).fetchone()
 
         def update(r=r):
+            # Stories built with the old time are wrong now. The database refuses the update while
+            # they exist; they are rebuilt on demand.
+            conn.execute(
+                "DELETE FROM news_builds WHERE day IN"
+                " (SELECT day FROM news_story_articles WHERE evidence_id = %s)",
+                (r.evidence_id,),
+            )
             conn.execute(
                 "UPDATE evidence SET available_at = %s, available_at_basis = %s"
                 " WHERE evidence_id = %s",
@@ -208,7 +222,8 @@ def insert_evidence(conn: psycopg.Connection, rows: Iterable[EvidenceRow]) -> Lo
         _reconcile(conn, stats, "evidence", r.evidence_id, stored,
                    (r.value, r.available_at, r.available_at_basis), update,
                    _basis_updater(conn, r.evidence_id, r.available_at_basis))  # fmt: skip
-    conn.commit()
+    if commit:
+        conn.commit()
     return stats
 
 
@@ -361,3 +376,83 @@ def upsert_calendar(
     if commit:
         conn.commit()
     return n
+
+
+# --- news (Phase 2) -------------------------------------------------------------------------
+
+
+def log_bigquery(conn, purpose, status, estimated: int, billed: int, detail=None) -> None:
+    """Committed at once, so a later failure can't erase what was spent."""
+    conn.execute(
+        "INSERT INTO bigquery_log (purpose, status, bytes_estimated, bytes_billed, detail)"
+        " VALUES (%s, %s, %s, %s, %s)",
+        (purpose, status, estimated, billed, detail),
+    )
+    conn.commit()
+
+
+def bigquery_bytes_this_month(conn) -> int:
+    return int(
+        conn.execute(
+            "SELECT coalesce(sum(bytes_billed), 0) FROM bigquery_log"
+            " WHERE ran_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'"
+        ).fetchone()[0]
+    )
+
+
+def replace_news_day(
+    conn,
+    source: str,
+    utc_day,
+    rows: list[EvidenceRow],
+    *,
+    batches_seen=None,
+    filter_version=None,
+    keep: list[str] | None = None,
+) -> LoadStats:
+    """Store a day's rows and mark the day loaded, in one transaction.
+
+    When the oil filter or the parsing rule changed since the last load, the day's rows are chosen
+    afresh: rows the new rule drops are removed, and so are story builds that read this day (they
+    are rebuilt on demand). Rows that stay keep their first-seen time as always. `keep` = the
+    ids the new rule accepts for this day or an earlier one (default: this day's rows).
+    """
+    old = conn.execute(
+        "SELECT filter_version FROM source_loads WHERE source = %s AND utc_day = %s",
+        (source, utc_day),
+    ).fetchone()
+    if old and old[0] != filter_version:
+        dropped = (
+            "SELECT evidence_id FROM evidence WHERE source = %(source)s"
+            " AND (available_at AT TIME ZONE 'UTC')::date = %(day)s"
+            " AND NOT evidence_id = ANY(%(keep)s)"
+        )
+        args = {"source": source, "day": utc_day, "keep": keep or [r.evidence_id for r in rows]}
+        if source == "gdelt":  # stories are made from GDELT articles only
+            conn.execute(
+                "DELETE FROM news_builds WHERE as_of >= %(day)s::timestamp AT TIME ZONE 'UTC'"
+                " AND lookback_start < (%(day)s::date + 1)::timestamp AT TIME ZONE 'UTC'",
+                args,
+            )
+        conn.execute(f"DELETE FROM evidence WHERE evidence_id IN ({dropped})", args)
+    stats = insert_evidence(conn, rows, commit=False)
+    conn.execute(
+        "INSERT INTO source_loads (source, utc_day, rows_kept, batches_seen, filter_version)"
+        " VALUES (%s, %s, %s, %s, %s) ON CONFLICT (source, utc_day) DO UPDATE SET"
+        " rows_kept = EXCLUDED.rows_kept, batches_seen = EXCLUDED.batches_seen,"
+        " filter_version = EXCLUDED.filter_version, loaded_at = now()",
+        (source, utc_day, len(rows), batches_seen, filter_version),
+    )
+    conn.commit()
+    return stats
+
+
+def news_day_loaded(conn, source: str, utc_day, filter_version=None) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM source_loads WHERE source = %s AND utc_day = %s"
+            " AND filter_version IS NOT DISTINCT FROM %s",
+            (source, utc_day, filter_version),
+        ).fetchone()
+        is not None
+    )
