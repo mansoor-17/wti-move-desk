@@ -86,7 +86,7 @@ Removing "outlets that look early" from a count of early articles is partly circ
 
 ## What this means for the build
 
-1. `available_at` = GDELT `DATE`, always. **Never use the page's own time**, even when it is earlier and looks more precise. Live pages keep their old time while the headline changes: a CNN page "published" 08:12 ET carried the Fed result (stamped 14:45 ET). Trusting 08:12 would be a real leak.
+1. `available_at` = GDELT `DATE`, always. **Never use the page's own time**, even when it is earlier and looks more precise. Live pages keep their old time while the headline changes: a CNN page "published" 08:12 ET carried the Fed result (stamped 14:45 ET). Trusting 08:12 would claim the result was public almost six hours before it was. For news after 14:30 ET, that would be a leak.
 2. Take the title from the GDELT row. Never re-read the page later; it may have been rewritten.
 3. BigQuery's day slices match `DATE` exactly (UTC days, all 12 checked). A 14:30 ET window crosses UTC days, so filter on the slices to save cost **and** on `DATE` for the exact window.
 4. Cost is small: about 0.6 GB per day for the columns we need, so 200 days is about 130 GB of the free 1,000 GB a month.

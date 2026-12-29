@@ -1,6 +1,6 @@
 # ADR-005: No RAG; embeddings for dedupe/novelty only
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-30
 - **Phase:** 2
 
@@ -18,9 +18,9 @@ The scope is small.
    through, but there are still a lot of stories.
 
 ## Decision
-Option 3. We use embeddings only to group, and not to search, because with RAG the agent would have
-a narrow window.
-<!-- TODO (owner): add how embeddings are used for novelty (how new a story is). -->
+Option 3. We use embeddings only to group and to score novelty, and not to search, because with RAG
+the agent would have a narrow window. The novelty of an event matters because once it wears away,
+the market has figured it out and priced it in.
 
 ## Consequences
 - **Easier:** the agent reads the story, not every article that conveys it.
