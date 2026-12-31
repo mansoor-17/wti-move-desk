@@ -113,10 +113,35 @@ def test_rule_inside_verified_period_is_plain_rule():
     assert calendar.entry("cftc_cot", date(2026, 2, 24)).basis == "release_calendar_rule"
 
 
-def test_cot_monday_holiday_week_time_is_friday_but_unverified():
+def test_cot_monday_holiday_week_by_rule_is_friday_but_unverified(monkeypatch):
+    _with_overrides(monkeypatch, [])
     e = calendar.entry("cftc_cot", date(2026, 1, 20))  # MLK Day week
     assert at(e) == "Fri 2026-01-23 15:30"
     assert e.basis == "release_calendar_rule_unverified"
+
+
+@pytest.mark.parametrize(
+    ("as_of", "expected"),
+    [
+        (date(2025, 1, 21), "Fri 2025-01-24 15:30"),
+        (date(2025, 2, 18), "Fri 2025-02-21 15:30"),
+        (date(2025, 5, 27), "Fri 2025-05-30 15:30"),
+        (date(2025, 9, 2), "Fri 2025-09-05 15:30"),
+        (date(2026, 1, 20), "Fri 2026-01-23 15:30"),
+        (date(2026, 2, 17), "Fri 2026-02-20 15:30"),
+        (date(2026, 5, 26), "Fri 2026-05-29 15:30"),
+        (date(2026, 9, 8), "Fri 2026-09-11 15:30"),
+        (date(2026, 10, 13), "Fri 2026-10-16 15:30"),
+    ],
+)
+def test_cot_monday_holiday_weeks_confirmed_one_by_one(as_of, expected):
+    e = calendar.entry("cftc_cot", as_of)
+    assert (at(e), e.basis) == (expected, "release_calendar_override")
+
+
+def test_cot_christmas_2025_report_came_out_on_new_years_eve():
+    """Once stored as 2025-12-29, which leaked it into the runs for 30 and 31 December."""
+    assert at(calendar.entry("cftc_cot", date(2025, 12, 23))) == "Wed 2025-12-31 15:30"
 
 
 @pytest.mark.parametrize(
@@ -183,8 +208,9 @@ def test_override_earlier_than_rule_needs_explicit_flag(monkeypatch):
     "as_of",
     [date(2026, 1, 20), date(2025, 9, 2), date(2026, 9, 8)],  # MLK / Labor Day weeks
 )
-def test_weekly_cot_monday_holiday_week_is_unverified(as_of):
-    # The 2027 citation covers the twice-weekly regime only; no source backs these weeks yet.
+def test_weekly_cot_monday_holiday_week_is_unverified(monkeypatch, as_of):
+    # The 2027 citation covers the twice-weekly regime only; each such week needs its own override.
+    _with_overrides(monkeypatch, [])
     assert calendar.entry("cftc_cot", as_of).basis == "release_calendar_rule_unverified"
 
 
@@ -366,7 +392,7 @@ def test_dates_that_decide_trust_are_pinned():
     assert config.sources()["cftc_cot"]["twice_weekly_from"] == date(2026, 12, 14)
     assert calendar.rule_verified_from("cftc_cot") == date(2025, 1, 1)
     assert calendar.rule_verified_from("eia_wpsr") == date(2024, 12, 27)
-    assert len(calendar.overrides("cftc_cot")) == 14
+    assert len(calendar.overrides("cftc_cot")) == 23
     assert len(calendar.overrides("eia_wpsr")) == 2
 
 

@@ -15,5 +15,26 @@ services:
       timeout: 5s
       retries: 10
 
+  # Started with `make gateway-up`, not by `make up`, which must work without gateway keys.
+  gateway:
+    profiles: [gateway]
+    build: { context: ., dockerfile: Dockerfile.gateway }
+    environment:
+      # Named one by one, never `env_file: .env`: the private key must not get in here.
+      RUN_TOKEN_PUBLIC_KEY: ${RUN_TOKEN_PUBLIC_KEY:-}
+      GATEWAY_DATABASE_URL: postgresql://wti_gateway:${GATEWAY_DB_PASSWORD:-}@postgres:5432/${POSTGRES_DB}
+      GATEWAY_BIND: 0.0.0.0           # inside the container only; the port below is local
+      GATEWAY_HOSTS: gateway,localhost,127.0.0.1
+    ports:
+      - "127.0.0.1:8765:8765"
+    # Without this, `make gateway-up` returns before the gateway answers.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 2)"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    depends_on:
+      postgres: { condition: service_healthy }
+
 volumes:
   pgdata:

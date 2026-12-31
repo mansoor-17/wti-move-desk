@@ -35,6 +35,12 @@ Python 3.12 · uv · ruff · pytest · Pydantic · LangGraph (Postgres checkpoin
 - `make up` / `make down` — start/stop containers (Postgres 16 + pgvector; needs `.env` from `.env.example`)
 - `make check` — lint (`ruff check` + `ruff format --check`) + tests; no Docker needed; CI runs this
 - `make test` — tests only
+- `make gate` — leak tests (gate + canary); fails if Postgres is down; CI runs this as its own job
+- `make gateway-setup` — once: makes run-token keys and the gateway's password, writes them to `.env`
+- `make gateway-up` — start the evidence gateway on 127.0.0.1:8765
+- `uv run fingerprint show --date <day>` — the day's price pattern
+- `uv run ingest load news --start <day> --end <day>` — GDELT + hurricane bulletins (needs `uv sync --extra news`)
+- `uv run ingest news --date <day>` — build and show that day's stories, as of 14:30 ET
 - `make fmt` — auto-fix lint and format
 - `uv sync` — install/refresh the environment from `uv.lock`
 

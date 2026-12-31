@@ -6,7 +6,7 @@
 |---|---|
 | Owner | Mansoor |
 | Status | Design locked, ready for Phase 0 |
-| Last updated | 16 Dec 2026 |
+| Last updated | 30 Dec 2026 |
 | Builder | Claude Code writes all code. The owner plans, reviews, breaks things on purpose, and writes the decision records (ADRs). |
 | Goal | Portfolio project that proves agentic-architecture skill, and is easy to explain in an interview. |
 
@@ -58,6 +58,8 @@ Rule for Claude Code: if anything in the code would contradict this document, **
 - **Day T's move = settlement(T−1) → settlement(T).** In Riyadh time the window closes at 22:30 in winter, 21:30 in summer.
 - Monday's window covers the weekend (Fri 14:30 → Mon 14:30).
 - Anything published **after** 14:30 ET on day T belongs to day T+1.
+- A window runs between two days that both have a WTI price. On a few days (some Columbus and Veterans Days) futures traded but FRED has no price, so the next day's window covers two sessions.
+- **Refused days:** no run for 24 December (WTI futures settle at 13:30 ET, so a 14:30 cutoff could let in later news) or 31 December 2025 (settlement time not confirmed). The list is `config/calendars/early_close.yaml`. The next trading day still runs: news from that last hour counts as background, which can miss a cause but not leak one.
 
 ### 2.2 Prices we use (all free, all from FRED)
 Daily values only, every trading day back decades, posted ~2 days late.
@@ -68,10 +70,10 @@ Daily values only, every trading day back decades, posted ~2 days late.
 | Brent spot | `DCOILBRENTEU` | Global vs US-specific |
 | Gasoline, NY Harbor | `DGASNYH` | Fuel demand / refinery stories |
 | Heating oil, NY Harbor | `DHOILNYH` | Distillates |
-| S&P 500 (4 pm close, last 10 years only) | `SP500` | Whole-market moves |
-| VIX | `VIXCLS` | Market fear |
+| S&P 500 (4 pm close, last 10 years only) | `SP500` | Whole-market moves. Closes after the cutoff: day T is never used (§2.3) |
+| VIX | `VIXCLS` | Market fear. Closes after the cutoff, as above |
 | Broad dollar index | `DTWEXBGS` | Dollar effect |
-| Oil volatility index (OVX) | `OVXCLS` | Was oil already nervous? |
+| Oil volatility index (OVX) | `OVXCLS` | Was oil already nervous? Closes after the cutoff, as above |
 
 Known caveats (write these in the README):
 - WTI here is the **spot** price, not the futures contract. It tracks the front-month contract closely and has no contract-roll jumps. EIA does not publish the exact time of day of its spot assessment; we treat it as the daily close.
@@ -83,17 +85,29 @@ With daily data we can't see *when* in the day oil moved, so we look at *which o
 
 | Pattern | Most likely family of causes |
 |---|---|
-| Oil, stocks and dollar all moved strongly | Macro (economy, Fed) |
+| Oil and dollar both moved strongly (stocks too, but their close comes after the cutoff) | Macro (economy, Fed) |
 | WTI fell much more than Brent, fuels flat | US-specific (e.g. inventory surprise) |
 | Brent moved as much as or more than WTI | Global supply (OPEC+, Middle East) |
 | Gasoline / heating oil moved most | Fuel demand or refinery problems |
 
 Computation (plain code, no LLM):
-1. Each series' % change vs previous trading day.
-2. **Usual move size** = standard deviation of the previous 20 trading days' changes (**past days only**).
+1. Each series' % change vs the previous **WTI** trading day, so that all numbers cover the same window.
+2. **Usual move size** = sample standard deviation of the previous 20 changes (**past days only**). A series with blank days may reach back up to 30 trading days; if that isn't enough, the answer is "unknown".
 3. **z = change ÷ usual move size.**
-4. Gaps, e.g. `wti_minus_brent` (percentage points).
-5. Flags from simple configurable rules: `big_move`, `quiet`, `wti_led_brent`, `brent_led_wti`, `products_led`, `risk_off`, `dollar_strong`.
+4. Gaps, e.g. `wti_minus_brent` (percentage points), with their own z.
+5. Flags from simple configurable rules: `big_move`, `quiet`, `wti_led_brent`, `brent_led_wti`, `products_led`, `risk_off`, `dollar_strong`. Each is yes, no or **unknown**. Two round thresholds, fixed before looking at any test day: 1 = noticeable, 2 = big.
+
+| Flag | Yes when (sizes ignore the sign) |
+|---|---|
+| `big_move` | WTI's z is beyond 2 |
+| `quiet` | WTI's z is below 1 (`quiet_day_z`) |
+| `wti_led_brent` | the gap's z is beyond 1 and WTI moved more |
+| `brent_led_wti` | Brent's z is beyond 1, same direction as WTI, and it moved at least as much |
+| `products_led` | gasoline's or heating oil's z is beyond 1 and larger than both crudes' |
+| `dollar_strong` | the dollar's z is above 1 |
+| `risk_off` | always unknown: see below |
+
+**Closes after the cutoff.** S&P 500, VIX and OVX close at 16:00 ET or later, so day T's value isn't public at 14:30. The fingerprint leaves them out. Yesterday's close would pass the gate but describes another day. Cost: weaker at spotting economy-wide moves.
 
 The fingerprint is used twice: the lead uses it to point desks at the right evidence; the auditor uses it to reject claims that don't fit the pattern.
 
@@ -109,7 +123,8 @@ It is a clue, not proof. Two causes on the same day blur it. The memo must say "
 |---|---|---|---|---|
 | Inventories | EIA API v2 (free key) | Weekly crude/product stocks incl. Cushing | Release calendar: Wed 10:30 ET, shifted in holiday weeks | API doesn't return release time — build the calendar |
 | Positioning + macro | CFTC public reporting API | Commitments of Traders (COT) | Release calendar: Fri 15:30 ET. From 14 Dec 2026, twice weekly: Wed and Fri 15:30 ET (holiday shifts) | Data is older than its release: **Tuesday → Friday**, or from 14 Dec 2026 **Monday → Wednesday** and **Wednesday → Friday**. Always public after that day's 14:30 cutoff → can only explain the **next trading day onward** |
-| Positioning + macro | ALFRED (FRED's archive of past releases) | Inflation, jobs, Fed-related series | Official release date + release time (e.g. 08:30 ET) | Use the **first-release** value, never today's revised value |
+| Positioning + macro | ALFRED (FRED's archive of past releases) | Inflation, jobs | Official release date + release time (e.g. 08:30 ET) | Use the **first-release** value, never today's revised value |
+| Positioning + macro | Fed statements (time) + ALFRED (value) | Rate decisions, one row per meeting, also when nothing changed | The release time printed on the statement: 14:00 ET, except two emergency meetings in 2020 | ALFRED dates a new rate by the day it **takes effect**, one day after the decision. The rate in the statement must match ALFRED's first release, and our date and time must match the Fed's page, or nothing is stored |
 | News + geopolitics | GDELT GKG via BigQuery | Article metadata: URL, title, themes, tone | GDELT's first-seen timestamp | Later than true publication → errs on the safe side. GDELT gives metadata, not full text |
 | News + geopolitics | NHC bulletins via Iowa State's archive (NHC's site blocks programs) | Storm advisories | Advisory issue time | Parsing the archive may be fiddly → fallback is GDELT-only for storms |
 | Cross-market | FRED series in 2.2 | Daily prices | **Market trading time**, not FRED's posting time | Traders saw the price live; FRED's 2-day lag doesn't matter for replay |
@@ -132,6 +147,9 @@ Two layers, defence in depth.
 - Every gateway tool filters by it. Rows after `as_of` simply do not exist from an agent's point of view.
 - **Canary rows**: the test database contains planted future-dated rows with unmistakable text. Any appearance in agent input or output = test failure.
 - The gate is **not** pluggable. No config can loosen it.
+- **Second lock.** The gateway has its own read-only database login, and Postgres row-level security hides rows after `as_of` from it. A tool that forgets the filter still can't leak. This protects against mistakes and curious agents, not against someone who takes over the gateway, because the gateway tells Postgres the date.
+- **Unconfirmed release times** (`release_calendar_rule_unverified`): served only if public more than 90 days before `as_of`. A more recent one is withheld, and the tool says so.
+- **An empty answer explains itself.** Every tool returns a status (`ok`, `no_new_release`, `not_loaded`, `withheld`, `incomplete`), so missing data never reads as "nothing happened".
 
 ### 4.2 The auditor (judgment)
 Runs on every claim that passed the gate. Code checks first, then an LLM for the judgment calls.
@@ -241,7 +259,7 @@ class Verdict(BaseModel):
 ### 5.6 Memo output
 Stored as JSON + rendered markdown. Made-up example:
 
-> **WTI −4.0% (Wed).** **Cause:** EIA reported a crude build far above the 5-year average for this week [EIA, Wed 10:30 ET]. Consistent with the price pattern: WTI fell 2.8 points more than Brent, stocks were calm. **Contributing:** none found. **Background (not a cause):** OPEC+ comments public since Monday. **Rejected:** a 13:00 article describing the drop (reflexive); this week's COT report (public Friday, after the window). **Couldn't separate:** none. *Policy: strict · models: gpt-5.4-mini-2026-03-17 / claude-haiku-5-5 · cost $0.13*
+> **WTI −4.0% (Wed).** **Cause:** EIA reported a crude build far above the 5-year average for this week [EIA, Wed 10:30 ET]. Consistent with the price pattern: WTI fell 2.8 points more than Brent, fuels barely moved. **Contributing:** none found. **Background (not a cause):** OPEC+ comments public since Monday. **Rejected:** a 13:00 article describing the drop (reflexive); this week's COT report (public Friday, after the window). **Couldn't separate:** none. *Policy: strict · models: gpt-5.4-mini-2026-03-17 / claude-haiku-5-5 · cost $0.13*
 
 Structured part: `causes[]`, `contributing[]`, `background[]`, `rejected[]` (each with category + evidence IDs), `gap_log[]`, `policy`, `models`, `cost_usd`.
 
@@ -357,7 +375,7 @@ Each is a Langfuse dataset experiment; scores are also stored in Postgres. Eithe
 | Language | Python 3.12, `uv` | LangGraph + pandas; owner knows FastAPI |
 | Orchestration | LangGraph + Postgres checkpointer | Parallel desks, follow-up loop, resumable runs |
 | Database | **One** Postgres 16 + pgvector | Prices, evidence, claims, runs, keys, scores, embeddings |
-| Evidence gateway | MCP server (Python), JWT run token carries `as_of` | The gate lives in one place; any MCP client can use it |
+| Evidence gateway | MCP server (Python, FastMCP pinned), JWT run token carries `as_of`, signed with a key pair (EdDSA) | The gate lives in one place; any MCP client can use it |
 | Model access | LangChain chat models; role → model in `config/models.yaml` | Swapping models is one line. DeepSeek via its OpenAI-compatible endpoint |
 | Embeddings | `sentence-transformers`, local CPU | Free, on-prem friendly |
 | News | GDELT GKG via BigQuery sandbox → filtered rows copied to Postgres | 1 TB/month free queries; sandbox needs no card but deletes its tables after 60 days (fine: we copy out) |
@@ -393,6 +411,11 @@ wti-move-desk/
 `prices(series_id, date, value, market_time, source)` ·
 `evidence(evidence_id, source, period_start, period_end, available_at, available_at_basis, payload_json, title, url, embedding)` ·
 `release_calendar(source, period, scheduled_at, actual_at)` ·
+`source_loads(source, utc_day, rows_kept, batches_seen, filter_version)` ·
+`refused_bulletins(source, utc_day, possible_from, reason, text, leaves_gap)` ·
+`news_builds(day, window_start, as_of, lookback_start, articles, settings)` ·
+`news_stories(day, as_of, story_id, title, available_at, in_window, articles, outlets, novelty, nearest_story_id)` ·
+`news_story_articles(day, as_of, story_id, evidence_id, available_at)` ·
 `runs(run_id, day, as_of, config_name, policy, models_json, cost_usd, rounds, status)` ·
 `claims(claim_id, run_id, desk, category, direction, statement, evidence_ids, event_time, strength)` ·
 `verdicts(claim_id, label, reason_code, policy)` ·

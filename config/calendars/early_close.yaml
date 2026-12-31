@@ -1,0 +1,8 @@
+# Days with no run, because WTI futures did not settle, or may not have settled, at 14:30 ET.
+# On Christmas Eve NYMEX energy settles at 13:30 ET, so a 14:30 cutoff could let in an hour of news from
+# after the price was set. The code refuses 24 December of every year by itself; this file adds other days.
+# CME's yearly notices: https://www.cmegroup.com/tools-information/holiday-calendar.html
+# Normal (14:30) according to search excerpts of those notices, not the notices themselves: 2025-07-03,
+# 2025-11-28, 2026-07-02, 2026-11-27.
+refused_days:
+  - { day: 2025-12-31, note: "Settlement time on New Year's Eve 2025 not confirmed from CME's notice" }

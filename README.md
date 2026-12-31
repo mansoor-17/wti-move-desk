@@ -40,26 +40,44 @@ Every stored row carries `available_at` (UTC instant it first became public) and
 `available_at_basis` (how we know). Publish-time rules live in `config/sources.yaml` and
 `config/calendars/`.
 
+## Fingerprint and evidence gateway
+
+```bash
+uv run ingest migrate                          # creates the gateway's locked login
+make gateway-setup                             # once: keys and password into .env, none printed
+uv run fingerprint show --date 2026-03-05      # which prices moved with oil, and how unusually
+make gateway-up                                # MCP gateway on 127.0.0.1:8765
+make gate                                      # leak tests; CI runs them on every push
+```
+
+The gateway is the only way agents reach the data. A signed token says which moment a run may see up to;
+no tool has an argument for it. Rows published later don't exist for that run: the query filters them,
+Postgres hides them from the gateway's login, and every row is checked again on the way out.
+
 ## Data caveats
 
 - WTI is the EIA **spot** price, not the futures contract. EIA doesn't publish the time of day of
   its assessment; it is treated as the 14:30 ET daily close.
 - Series are snapshotted at different times (S&P 500 at the 16:00 close, VIX/OVX at 16:15, the dollar
   index from noon rates). Cross-market comparisons are reliable for direction, approximate for size.
-  S&P, VIX and OVX close after the 14:30 ET window, so day T's value is not public at `as_of`.
+  S&P, VIX and OVX close after the 14:30 ET window, so day T's value is not public at `as_of`
+  and the fingerprint leaves them out.
 - The broad dollar index (DTWEXBGS) is computed and revised by the Federal Reserve; stored values are
   current, not first-release.
 - EIA's API serves current weekly values. Weekly stocks are rarely revised, so they are close to,
   but not guaranteed identical with, the first print.
 - EIA and CFTC release times come from a rule plus verified exceptions. The rule was checked against
-  the agencies' records from 2025 on; earlier rows are labelled `release_calendar_rule_unverified`.
+  the agencies' records from 2025 on; earlier rows are labelled `release_calendar_rule_unverified` and
+  served only once they are 90 days old.
 - News times are when GDELT first saw an article, typically about 80 minutes after publication. Some
   same-day news therefore counts for the next day ([spike](docs/notes/gdelt-spike.md)).
 - News is English only, and chosen by headline words. Hurricane bulletins come from Iowa State
   University's Iowa Environmental Mesonet archive.
-- `ingest status` lists official releases that were due but aren't stored. EIA and CFTC are checked
-  against the release calendar. ALFRED has none, so a missing latest report shows only after 45 days
-  (monthly), 10 days (weekly) or 7 days (daily).
+- `ingest status` lists official releases that were due but aren't stored. EIA, CFTC and Fed
+  decisions are checked against a calendar. Other ALFRED series have none, so a missing latest report
+  shows only after 45 days (monthly) or 10 days (weekly).
+- Fed decisions count from the time on the Fed's statement. After each meeting, its date and rate must
+  be added by hand to `config/calendars/fomc.yaml`; until then it is reported as missing.
 - A day's window starts at the previous stored WTI price. If a price day is missing, `ingest status`
   says the window is wrong and `ingest news` refuses to build. On a few days (some Columbus and
   Veterans Days, for example) oil futures traded but FRED has no price; the next day's window then

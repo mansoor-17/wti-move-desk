@@ -35,3 +35,36 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
       - run: make check
+
+  # Its own job, so a leak shows up by name and never as a skipped test.
+  gate-canary:
+    name: gate + canary
+    runs-on: ubuntu-latest
+    services:
+      # Same image as docker-compose.yml, so the DB-level guards (NOT NULL / CHECK on
+      # available_at) are tested on every push, not only on a laptop with `make up`.
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: wti_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d wti_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/wti_ci
+      REQUIRE_DB: "1"
+    steps:
+      - uses: actions/checkout@v4
+        env:
+          # This repo uses SHA-256 commit IDs; without this, checkout creates a SHA-1 folder and
+          # fails with "couldn't find remote ref".
+          GIT_DEFAULT_HASH: sha256
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: make gate

@@ -168,7 +168,12 @@ def test_alfred_hole_says_its_release_date_is_unknown(conn):
 def test_late_release_is_not_missing_when_it_is_stored(conn):
     """Shutdown: the September 2025 jobs report came out on 20 November."""
     add_alfred(conn, "PAYEMS", ("2025-08-01", "2025-09-05"), ("2025-09-01", "2025-11-20"))
-    assert lines(conn, utc(2025, 11, 12), "PAYEMS") == []
+    as_of = utc(2025, 11, 12)
+    assert lines(conn, as_of, "PAYEMS") == []
+    # An agent on that day must not learn from our database that the report was only late.
+    found = missing.releases(conn, as_of, NOW, date(2025, 8, 1), hindsight=False)
+    (m,) = [m for m in found if m.series_id == "PAYEMS"]
+    assert "nothing new since 2025-09-05" in str(m)
 
 
 def test_months_that_were_never_published_are_not_missing(conn):
@@ -182,7 +187,7 @@ def test_months_that_were_never_published_are_not_missing(conn):
 
 @pytest.mark.parametrize(
     ("series", "obs", "limit"),
-    [("PAYEMS", "2026-01-01", 45), ("ICSA", "2026-01-31", 10), ("DFEDTARU", "2026-02-05", 7)],
+    [("PAYEMS", "2026-01-01", 45), ("ICSA", "2026-01-31", 10)],
 )
 def test_nothing_new_for_too_long(conn, series, obs, limit):
     add_alfred(conn, series, (obs, "2026-02-05"))

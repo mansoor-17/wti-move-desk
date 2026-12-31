@@ -11,13 +11,14 @@ import os
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg
 from dotenv import load_dotenv
 from psycopg.types.json import Jsonb
 
-from ingest.models import CalendarEntry, EvidenceRow, PriceRow
+from ingest.models import FED, CalendarEntry, EvidenceRow, PriceRow
 
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 
@@ -60,11 +61,12 @@ class LoadStats:
     """What a load did. Values are first-write-wins; times may only move later (ADR-004)."""
 
     inserted: int = 0
-    value_revisions: int = 0  # a different value seen: logged, stored value kept
+    value_revisions: int = 0  # a different value or text seen: logged, stored one kept
     times_moved_later: int = 0  # a corrected, later available_at: applied and logged
     relabelled: int = 0  # same time, different basis (e.g. now marked unverified): applied
     earlier_ignored: int = 0  # an earlier available_at: never applied (could leak), logged
     untimeable: int = 0  # restamp: calendar can no longer time the row -> labelled unverified
+    removed: int = 0  # restamp: a Fed decision that is no longer in our list
 
     def __add__(self, other: LoadStats) -> LoadStats:
         return LoadStats(*(a + b for a, b in zip(astuple(self), astuple(other), strict=True)))
@@ -75,18 +77,19 @@ class LoadStats:
             f" times_moved_later={self.times_moved_later} relabelled={self.relabelled}"
             f" earlier_ignored={self.earlier_ignored}"
             + (f" untimeable={self.untimeable}" if self.untimeable else "")
+            + (f" removed={self.removed}" if self.removed else "")
         )
 
 
 def _log(conn, table, key, kind, *, stored=None, seen=None, s_at=None, n_at=None, s_b=None,
-         n_b=None) -> None:  # fmt: skip
-    row = (table, key, kind, stored, seen, s_at, n_at, s_b, n_b)
-    # These two kinds change nothing stored, so the same difference shows up again on every run.
+         n_b=None, text=None) -> None:  # fmt: skip
+    row = (table, key, kind, stored, seen, s_at, n_at, s_b, n_b, text)
+    # These kinds change nothing stored, so the same difference shows up again on every run.
     # Skip it when it repeats the last one logged; a value that flips back is still recorded.
-    if kind in ("value", "time_earlier_ignored"):
+    if kind in ("value", "time_earlier_ignored", "text"):
         last = conn.execute(
             "SELECT table_name, row_key, kind, stored_value, seen_value, stored_available_at,"
-            " seen_available_at, stored_basis, seen_basis FROM revisions_seen"
+            " seen_available_at, stored_basis, seen_basis, seen_text FROM revisions_seen"
             " WHERE table_name = %s AND row_key = %s AND kind = %s ORDER BY id DESC LIMIT 1",
             (table, key, kind),
         ).fetchone()
@@ -94,8 +97,8 @@ def _log(conn, table, key, kind, *, stored=None, seen=None, s_at=None, n_at=None
             return
     conn.execute(
         "INSERT INTO revisions_seen (table_name, row_key, kind, stored_value, seen_value,"
-        " stored_available_at, seen_available_at, stored_basis, seen_basis)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        " stored_available_at, seen_available_at, stored_basis, seen_basis, seen_text)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         row,
     )
 
@@ -108,6 +111,7 @@ TRUST = {
     "alfred_vintage_release_time": 1,
     "gdelt_first_seen": 1,
     "nhc_issue_time": 1,
+    "fomc_statement_time": 2,
     "release_calendar_override": 2,
 }
 
@@ -236,6 +240,43 @@ def _basis_updater(conn, evidence_id: str, basis: str):
 # Evidence sources timed by a release calendar. The one place that lists them.
 CALENDAR_OF = {"eia": "eia_wpsr", "cftc": "cftc_cot"}
 UNVERIFIED = "release_calendar_rule_unverified"
+# Payload key: why CFTC's own creation date contradicts our calendar for this row. While it is
+# there, the row stays unverified, whatever the calendar says. Otherwise the next restamp (every
+# load ends with one) would give the trusted label straight back.
+DOUBT = "release_doubt"
+
+
+def insert_cot(
+    conn: psycopg.Connection, rows: list[EvidenceRow], doubted: dict[str, str]
+) -> LoadStats:
+    """Store the COT rows that passed the check in ingest/sources/cot.py, and take the trusted label
+    from stored rows that failed it (`doubted`: evidence ID -> why). Their time stays: the check
+    says that something is wrong, not what is right. A row that passes later is trusted again."""
+    stats = insert_evidence(conn, rows, commit=False)
+    conn.execute(
+        "UPDATE evidence SET payload_json = payload_json - %s::text"
+        " WHERE evidence_id = ANY(%s) AND payload_json ? %s",
+        (DOUBT, [r.evidence_id for r in rows], DOUBT),
+    )
+    for evidence_id, why in doubted.items():
+        stored = conn.execute(
+            "SELECT available_at, available_at_basis FROM evidence WHERE evidence_id = %s",
+            (evidence_id,),
+        ).fetchone()
+        if stored is None:
+            continue
+        conn.execute(
+            "UPDATE evidence SET payload_json = payload_json || %s WHERE evidence_id = %s",
+            (Jsonb({DOUBT: why}), evidence_id),
+        )
+        at, basis = stored
+        if basis != UNVERIFIED:
+            _basis_updater(conn, evidence_id, UNVERIFIED)()
+            _log(conn, "evidence", evidence_id, "basis_relabelled", s_at=at, n_at=at, s_b=basis,
+                 n_b=UNVERIFIED)  # fmt: skip
+            stats.relabelled += 1
+    conn.commit()
+    return stats
 
 
 def _entry_or_none(calendar_source: str, period) -> CalendarEntry | None:
@@ -291,7 +332,7 @@ def restamp(conn: psycopg.Connection) -> LoadStats:
             stats.untimeable += 1
             continue
         upsert_calendar(conn, [e], commit=False)  # every stored row gets its calendar entry
-        n_at, n_basis = e.available_at, e.basis
+        n_at, n_basis = e.available_at, UNVERIFIED if DOUBT in payload else e.basis
 
         def update(evidence_id=evidence_id, n_at=n_at, n_basis=n_basis):
             conn.execute(
@@ -310,8 +351,41 @@ def restamp(conn: psycopg.Connection) -> LoadStats:
                 "UPDATE evidence SET payload_json = %s WHERE evidence_id = %s",
                 (Jsonb({**payload, "release_note": e.note}), evidence_id),
             )
+    _restamp_fed(conn, stats)
     conn.commit()
     return stats
+
+
+def _fed_rows(conn) -> list[tuple]:
+    """(evidence_id, value, available_at, basis, the file's entry or None) per stored decision."""
+    from ingest import calendar
+
+    known = {d.day: d for d in calendar.fed_decisions()}
+    rows = conn.execute(
+        "SELECT evidence_id, period_end, value, available_at, available_at_basis FROM evidence"
+        " WHERE series_id = %s",
+        (FED,),
+    ).fetchall()
+    return [(i, value, at, basis, known.get(day)) for i, day, value, at, basis in rows]
+
+
+def _restamp_fed(conn, stats: LoadStats) -> None:
+    """Our list of statements is typed by hand. When a mistake in it is corrected, a row under the
+    wrong date has to go, or the same decision would be served twice, once too early."""
+    for evidence_id, value, s_at, basis, d in _fed_rows(conn):
+        if d is None:
+            conn.execute("DELETE FROM evidence WHERE evidence_id = %s", (evidence_id,))
+            _log(conn, "evidence", evidence_id, "removed", stored=value, s_at=s_at, s_b=basis)
+            stats.removed += 1
+            continue
+
+        def update(evidence_id=evidence_id, at=d.available_at):
+            conn.execute(
+                "UPDATE evidence SET available_at = %s WHERE evidence_id = %s", (at, evidence_id)
+            )
+
+        _reconcile(conn, stats, "evidence", evidence_id, (value, s_at, basis),
+                   (value, d.available_at, basis), update, None)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -324,14 +398,15 @@ class CalendarCheck:
     stale: int = 0  # stored calendar entry that no longer matches the files
     untimeable: int = 0  # the calendar can't time the row; fine once labelled unverified
     later: int = 0  # public later than the files say: safe, but may mean an override was lost
+    unlisted: int = 0  # a Fed decision that isn't in our list: likely a corrected typo
 
     @property
     def ok(self) -> bool:
-        return not (self.early or self.overtrusted or self.missing or self.stale)
+        return not (self.early or self.overtrusted or self.missing or self.stale or self.unlisted)
 
 
 def check_calendar(conn: psycopg.Connection) -> CalendarCheck:
-    """Read-only. The four counts in `ok` must be 0; `ingest calendar` fixes them."""
+    """Read-only. The counts in `ok` must be 0; `ingest calendar` fixes them."""
     stored = {
         (source, period): rest
         for source, period, *rest in conn.execute(
@@ -344,10 +419,10 @@ def check_calendar(conn: psycopg.Connection) -> CalendarCheck:
         stale += e is None or rest != [e.scheduled_at, e.actual_at, e.basis]
 
     early = overtrusted = missing = untimeable = later = 0
-    for source, period, available_at, basis in conn.execute(
-        "SELECT source, period_end, available_at, available_at_basis FROM evidence"
-        " WHERE source = ANY(%s)",
-        (list(CALENDAR_OF),),
+    for source, period, available_at, basis, doubted in conn.execute(
+        "SELECT source, period_end, available_at, available_at_basis, payload_json ? %s"
+        " FROM evidence WHERE source = ANY(%s)",
+        (DOUBT, list(CALENDAR_OF)),
     ).fetchall():
         key = (CALENDAR_OF[source], period)
         e = _entry_or_none(*key)
@@ -355,8 +430,13 @@ def check_calendar(conn: psycopg.Connection) -> CalendarCheck:
         early += e is not None and available_at < e.available_at
         later += e is not None and available_at > e.available_at
         missing += e is not None and key not in stored
-        overtrusted += TRUST.get(basis, 0) > (TRUST[UNVERIFIED] if e is None else TRUST[e.basis])
-    return CalendarCheck(early, overtrusted, missing, stale, untimeable, later)
+        allowed = UNVERIFIED if e is None or doubted else e.basis
+        overtrusted += TRUST.get(basis, 0) > TRUST[allowed]
+    fed = _fed_rows(conn)
+    early += sum(d is not None and at < d.available_at for _, _, at, _, d in fed)
+    later += sum(d is not None and at > d.available_at for _, _, at, _, d in fed)
+    unlisted = sum(d is None for *_, d in fed)
+    return CalendarCheck(early, overtrusted, missing, stale, untimeable, later, unlisted)
 
 
 def upsert_calendar(
@@ -408,14 +488,12 @@ def replace_news_day(
     *,
     batches_seen=None,
     filter_version=None,
-    keep: list[str] | None = None,
 ) -> LoadStats:
     """Store a day's rows and mark the day loaded, in one transaction.
 
-    When the oil filter or the parsing rule changed since the last load, the day's rows are chosen
-    afresh: rows the new rule drops are removed, and so are story builds that read this day (they
-    are rebuilt on demand). Rows that stay keep their first-seen time as always. `keep` = the
-    ids the new rule accepts for this day or an earlier one (default: this day's rows).
+    When the oil filter changed since the last load, the day's rows are chosen afresh: rows the new
+    filter drops are removed, and so are story builds that read this day (they are rebuilt on
+    demand). Rows that stay keep their first-seen time as always.
     """
     old = conn.execute(
         "SELECT filter_version FROM source_loads WHERE source = %s AND utc_day = %s",
@@ -427,7 +505,7 @@ def replace_news_day(
             " AND (available_at AT TIME ZONE 'UTC')::date = %(day)s"
             " AND NOT evidence_id = ANY(%(keep)s)"
         )
-        args = {"source": source, "day": utc_day, "keep": keep or [r.evidence_id for r in rows]}
+        args = {"source": source, "day": utc_day, "keep": [r.evidence_id for r in rows]}
         if source == "gdelt":  # stories are made from GDELT articles only
             conn.execute(
                 "DELETE FROM news_builds WHERE as_of >= %(day)s::timestamp AT TIME ZONE 'UTC'"
@@ -436,13 +514,95 @@ def replace_news_day(
             )
         conn.execute(f"DELETE FROM evidence WHERE evidence_id IN ({dropped})", args)
     stats = insert_evidence(conn, rows, commit=False)
+    _mark_loaded(conn, source, utc_day, len(rows), batches_seen, filter_version)
+    conn.commit()
+    return stats
+
+
+def _mark_loaded(conn, source, utc_day, rows_kept, batches_seen, filter_version) -> None:
     conn.execute(
         "INSERT INTO source_loads (source, utc_day, rows_kept, batches_seen, filter_version)"
         " VALUES (%s, %s, %s, %s, %s) ON CONFLICT (source, utc_day) DO UPDATE SET"
         " rows_kept = EXCLUDED.rows_kept, batches_seen = EXCLUDED.batches_seen,"
         " filter_version = EXCLUDED.filter_version, loaded_at = now()",
-        (source, utc_day, len(rows), batches_seen, filter_version),
+        (source, utc_day, rows_kept, batches_seen, filter_version),
     )
+
+
+def stored_bulletins(
+    conn, start: datetime, end: datetime, ids: list[str]
+) -> dict[str, tuple[str, datetime]]:
+    """Stored storm bulletins that became public in [start, end), plus any named in `ids`, whatever
+    their time: evidence ID -> (text, available_at)."""
+    rows = conn.execute(
+        "SELECT evidence_id, payload_json->>'text', available_at FROM evidence"
+        " WHERE source = 'nhc'"
+        " AND ((available_at >= %s AND available_at < %s) OR evidence_id = ANY(%s))",
+        (start, end, ids),
+    )
+    return {evidence_id: (text, at.astimezone(UTC)) for evidence_id, text, at in rows}
+
+
+def refused_bulletins(conn, start: datetime, end: datetime) -> list[tuple[str, datetime]]:
+    """(text, possible_from) of every refused bulletin that may have come out in the range."""
+    rows = conn.execute(
+        "SELECT text, possible_from FROM refused_bulletins WHERE source = 'nhc'"
+        " AND possible_from >= %s AND possible_from < %s ORDER BY possible_from, text",
+        (start, end),
+    )
+    return [(text, at.astimezone(UTC)) for text, at in rows]
+
+
+def store_bulletins(
+    conn,
+    days: list,
+    rows: list[EvidenceRow],
+    *,
+    rule: str,
+    remove: list[str],
+    refused: list[tuple[datetime, str, str, bool]],
+    accepted: list[str],
+    changed: dict[str, str],
+) -> LoadStats:
+    """Store a load of storm bulletins, its refusals and its loaded marks, in one transaction.
+
+    `rows`: new bulletins, plus every accepted one already stored on these days, read again from
+    its STORED text. What we read out of a text (title, payload) follows the current rule; the text
+    itself never changes. A row is removed only when named in `remove`: one that is merely absent
+    from a download may be missing because the archive was having a bad day.
+    `refused`: (possible_from, reason, text, leaves_gap). For the same reason these are only added
+    or updated. One goes away only when its own text is in `accepted`.
+    `changed`: evidence ID -> text, where the archive now has another text than we stored. The
+    first one stays, as with values, and the other is only logged.
+    """
+    conn.execute("DELETE FROM evidence WHERE source = 'nhc' AND evidence_id = ANY(%s)", (remove,))
+    stats = insert_evidence(conn, rows, commit=False)
+    for r in rows:  # the period is the New York day of the stored time, which may just have moved
+        conn.execute(
+            "UPDATE evidence SET title = %s, payload_json = %s,"
+            " period_start = (available_at AT TIME ZONE 'America/New_York')::date,"
+            " period_end = (available_at AT TIME ZONE 'America/New_York')::date"
+            " WHERE evidence_id = %s",
+            (r.title, Jsonb(r.payload), r.evidence_id),
+        )
+    for evidence_id, text in changed.items():
+        _log(conn, "evidence", evidence_id, "text", text=text)
+        stats.value_revisions += 1
+    conn.execute(
+        "DELETE FROM refused_bulletins WHERE source = 'nhc' AND text = ANY(%s)",
+        (accepted,),
+    )
+    for possible_from, reason, text, leaves_gap in refused:
+        conn.execute(
+            "INSERT INTO refused_bulletins"
+            " (source, utc_day, possible_from, reason, text, leaves_gap)"
+            " VALUES ('nhc', %s, %s, %s, %s, %s) ON CONFLICT (source, possible_from, md5(text))"
+            " DO UPDATE SET reason = EXCLUDED.reason, leaves_gap = EXCLUDED.leaves_gap",
+            (possible_from.astimezone(UTC).date(), possible_from, reason, text, leaves_gap),
+        )
+    for day in days:
+        kept = sum(r.available_at.date() == day for r in rows)
+        _mark_loaded(conn, "nhc", day, kept, None, rule)
     conn.commit()
     return stats
 

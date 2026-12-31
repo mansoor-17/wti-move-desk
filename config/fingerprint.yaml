@@ -1,2 +1,14 @@
-# config/fingerprint.yaml
-# Placeholder. Fingerprint thresholds and flag rules (DESIGN.md §2.3) are decided in Phase 3.
+# Fingerprint settings (DESIGN.md §2.3). Round numbers, chosen before looking at any test day and never
+# tuned: 1 = more than a usual day's move, 2 = big. `quiet` uses quiet_day_z in config/pit.yaml.
+lookback_changes: 20       # usual move size = standard deviation of this many past changes
+max_lookback_days: 30      # a series with blanks may reach back this many WTI trading days
+noticeable_z: 1.0
+big_z: 2.0
+series:
+  wti: DCOILWTICO
+  brent: DCOILBRENTEU
+  gasoline: DGASNYH
+  heating_oil: DHOILNYH
+  dollar: DTWEXBGS
+# Close at 16:00 ET or later, so day T's value isn't public at 14:30. Never used here.
+closes_after_cutoff: [SP500, VIXCLS, OVXCLS]

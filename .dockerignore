@@ -1,0 +1,15 @@
+# Everything stays out of images unless listed here, so .env can't slip in.
+*
+!pyproject.toml
+!uv.lock
+!config
+!ingest
+!gateway
+**/__pycache__
+# Also not from the folders above, in case one is saved there by mistake.
+**/.env*
+**/*.env
+**/*credentials*.json
+**/*service-account*.json
+**/*.pem
+**/*.key

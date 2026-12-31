@@ -4,11 +4,14 @@
 !.env.example
 *credentials*.json
 *service-account*.json
+*.pem
+*.key
 
 # Raw data (never committed)
 data/
 *.csv
 *.parquet
+*.dump
 
 # Python
 .venv/

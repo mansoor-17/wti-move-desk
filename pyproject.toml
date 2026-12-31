@@ -5,11 +5,13 @@ description = "Explains a day's WTI oil move using only point-in-time evidence."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "fastmcp==4.2.12",
     "holidays>=0.111",
     "httpx>=0.29.0",
     "numpy>=2.0",
     "psycopg[binary]>=3.3.10",
     "pydantic>=2.14.4",
+    "pyjwt[crypto]>=2.15",
     "python-dotenv>=1.2.4",
     "pyyaml>=6.0.5",
 ]
@@ -27,6 +29,7 @@ dev = ["ruff", "pytest", "pyyaml"]
 
 [project.scripts]
 ingest = "ingest.cli:main"
+fingerprint = "fingerprint.cli:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -58,4 +61,7 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-markers = ["db: needs a reachable Postgres (DATABASE_URL); skipped when none is available"]
+markers = [
+    "db: needs a reachable Postgres (DATABASE_URL); skipped when none is available",
+    "gate: proves nothing published after the cutoff reaches an agent (`make gate`)",
+]

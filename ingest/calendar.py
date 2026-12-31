@@ -12,6 +12,7 @@ pages only list future dates; past exceptions disappear from them.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import cache
 
@@ -213,7 +214,8 @@ def overrides(source: str) -> dict[date, tuple[datetime, str]]:
 
 
 def _unverified_case(source: str, period: date) -> bool:
-    """Rule cases no cited source covers, even inside the verified period.
+    """Rule cases no cited source covers, even inside the verified period. Weeks that were confirmed
+    one by one are overrides, so they never get here.
 
     Weekly COT regime: a week with a Monday holiday (the rule assumes no delay) or a Monday as-of
     date (Tuesday holiday). CFTC's 2027 schedule backs the Monday-holiday assumption only for the
@@ -232,6 +234,65 @@ def rule_verified_from(source: str) -> date:
     return value
 
 
+# --- Fed decisions --------------------------------------------------------------------------
+
+FED_FILE = "calendars/fomc.yaml"
+FED_CLOCK = "14:00"  # printed on every scheduled statement since 2019
+FED_MAX_GAP = timedelta(days=60)  # longest gap between two statements since 2019: 56 days
+
+
+@dataclass(frozen=True)
+class FedDecision:
+    day: date
+    available_at: datetime
+    upper: float  # the target range's upper limit, as the statement gives it
+    note: str | None = None
+
+
+@cache
+def fed_decisions() -> tuple[FedDecision, ...]:
+    """Every rate statement in the file, oldest first. This checks only its form; the loader checks
+    each date and time against the Fed's own page (ingest/sources/fomc.py)."""
+    data = config.load(FED_FILE)
+    if set(data) != {"decisions", "planned"}:
+        raise ValueError(f"{FED_FILE}: needs exactly decisions and planned")
+    out: list[FedDecision] = []
+    for item in data["decisions"]:
+        if not {"date", "upper"} <= set(item) <= {"date", "upper", "at", "note"}:
+            raise ValueError(f"{FED_FILE}: {item} has missing or unknown keys")
+        day, upper = item["date"], item["upper"]
+        if not _is_date(day) or not isinstance(upper, float) or not 0 < upper < 25:
+            raise ValueError(f"{FED_FILE}: {item} needs an unquoted date and a rate like 4.25")
+        if out and day <= out[-1].day:
+            raise ValueError(f"{FED_FILE}: {day} is out of order or there twice")
+        at = et_to_utc(day, item.get("at", FED_CLOCK))
+        out.append(FedDecision(day, at, upper, item.get("note")))
+    return tuple(out)
+
+
+@cache
+def fed_planned() -> tuple[date, ...]:
+    """Coming meetings. One that has passed without moving to `decisions` counts as missing."""
+    days = tuple(config.load(FED_FILE)["planned"])
+    if not all(map(_is_date, days)) or list(days) != sorted({*days}):
+        raise ValueError(f"{FED_FILE}: planned needs unquoted dates, in order, each once")
+    if days and days[0] <= fed_decisions()[-1].day:
+        raise ValueError(f"{FED_FILE}: planned {days[0]} isn't after the last decision")
+    # A lost line would remove a real decision from the database, and nobody would hear of it.
+    listed = [d.day for d in fed_decisions()] + list(days)
+    for a, b in zip(listed, listed[1:], strict=False):
+        if b - a > FED_MAX_GAP:
+            raise ValueError(f"{FED_FILE}: nothing between {a} and {b}; is a line missing?")
+    return days
+
+
+def fed_due(since: date, cutoff: datetime) -> list[date]:
+    """Decisions announced from `since` up to `cutoff`, including planned ones."""
+    known = {d.day: d.available_at for d in fed_decisions()}
+    known |= {day: et_to_utc(day, FED_CLOCK) for day in fed_planned()}
+    return [day for day, at in known.items() if day >= since and at <= cutoff]
+
+
 def validate() -> None:
     """Raise if any calendar file or setting is broken. Called before anything is fetched or
     changed, so a typo stops the run instead of quietly downgrading rows."""
@@ -243,6 +304,8 @@ def validate() -> None:
     for source in RULES:
         overrides(source)
         rule_verified_from(source)
+    fed_decisions()
+    fed_planned()
 
 
 def entry(source: str, period: date) -> CalendarEntry:

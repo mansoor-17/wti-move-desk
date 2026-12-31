@@ -12,7 +12,7 @@ import sys
 from datetime import UTC, date, datetime, timedelta
 
 from ingest import calendar, config, db, missing
-from ingest.models import CalendarEntry
+from ingest.models import FED, CalendarEntry
 from ingest.timeutil import NY, Window, previous_weekday, window_for
 
 NEWS = ("gdelt", "nhc", "news")  # loaded by UTC day; "news" is both
@@ -80,6 +80,8 @@ def status_report(conn, day: date) -> str:
                 "SELECT DISTINCT series_id FROM evidence WHERE source = %s ORDER BY 1", (source,)
             )
         ]
+        if source == "alfred":  # daily Fed rates from before FED_DECISION are stored but unused
+            series_ids = [s for s in series_ids if s in config.sources()["alfred_macro"]]
         if not series_ids:
             out.append("  (no rows loaded)")
         for series in series_ids:
@@ -120,6 +122,7 @@ def calendar_lines(c: db.CalendarCheck) -> list[str]:
         (c.overtrusted, "rows with a more trusted label than the calendar files give"),
         (c.missing, "rows with no stored calendar entry"),
         (c.stale, "stored calendar entries that no longer match the calendar files"),
+        (c.unlisted, "Fed decisions that are not in config/calendars/fomc.yaml"),
     ):
         if n:
             out.append(f"  {n} {what}")
@@ -170,6 +173,8 @@ def update_calendar(conn, start: date, end: date) -> tuple[list[CalendarEntry], 
 
 def cmd_load(conn, what: str, start: date, end: date) -> None:
     calendar.validate()  # a broken calendar file stops the run before anything is fetched
+    # First what is already stored: if a download fails later, a corrected mistake is still gone.
+    print(f"restamp  {db.restamp(conn)}")
     src = config.sources()
     if what in ("fred", "all"):
         from ingest.sources import fred
@@ -177,10 +182,19 @@ def cmd_load(conn, what: str, start: date, end: date) -> None:
         for s in src["fred_prices"]:
             print(f"fred   {s:<24} {db.insert_prices(conn, fred.load(s, start, end))}")
     if what in ("alfred", "all"):
-        from ingest.sources import alfred
+        from ingest.sources import alfred, fomc
 
         for s in src["alfred_macro"]:
-            print(f"alfred {s:<24} {db.insert_evidence(conn, alfred.load(s, start, end))}")
+            if s == FED:
+                stored = conn.execute(
+                    "SELECT evidence_id, available_at FROM evidence WHERE series_id = %s", (FED,)
+                ).fetchall()
+                rows, waiting = fomc.load(start, end, set(stored))
+            else:
+                rows, waiting = alfred.load(s, start, end), []
+            print(f"alfred {s:<24} {db.insert_evidence(conn, rows)}")
+            for day in waiting:
+                print(f"  NOT STORED YET (ALFRED has no rate for it, load again later): {day}")
     if what in ("eia", "all"):
         from ingest.sources import eia
 
@@ -189,10 +203,11 @@ def cmd_load(conn, what: str, start: date, end: date) -> None:
     if what in ("cot", "all"):
         from ingest.sources import cot
 
-        rows, refused = cot.load(start, end)
-        print(f"cftc   {'067651':<24} {db.insert_evidence(conn, rows)} refused={len(refused)}")
+        rows, refused, doubted = cot.load(start, end)
+        stats = db.insert_cot(conn, rows, doubted)
+        print(f"cftc   {'067651':<24} {stats} refused={len(refused)}")
         for r in refused:
-            print(f"  REFUSED (no known release time, not guessed): {r}")
+            print(f"  REFUSED (release time not known for sure, not guessed): {r}")
     print(f"restamp  {update_calendar(conn, start, end)[1]}")
 
 
@@ -225,7 +240,7 @@ def load_nhc(conn, start: date, end: date) -> bool:
         return False
     print(f"nhc    {start}..{end}  {stats} refused={len(refused)}")
     for r in refused:
-        print(f"  REFUSED (time can't be read, not guessed): {r}")
+        print(f"  REFUSED (time can't be trusted, not guessed): {r.reason}")
     return True
 
 

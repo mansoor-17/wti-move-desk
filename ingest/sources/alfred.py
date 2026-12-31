@@ -3,7 +3,8 @@
 Publish-time rule: ALFRED keeps every vintage of every observation, each with `realtime_start`
 (the date that version of the number first existed). The first-release value of an observation
 is the non-missing vintage with the earliest realtime_start; it became public on that date at the
-release's official clock time (BLS 08:30 ET, FOMC 14:00 ET).
+release's official clock time (BLS 08:30 ET).
+Fed decisions work differently: see fomc.py.
 
 We request every vintage (output_type=1 over the whole real-time axis) and pick the first one here
 in code, so the rule is visible and tested. Today's revised value is never used. Because the
@@ -80,8 +81,6 @@ def period_of(obs_date: date, frequency: str) -> tuple[date, date]:
         return obs_date, obs_date.replace(day=cal.monthrange(obs_date.year, obs_date.month)[1])
     if frequency == "weekly_sat":  # FRED dates weekly claims by the week-ending Saturday
         return obs_date - timedelta(days=6), obs_date
-    if frequency == "daily":
-        return obs_date, obs_date
     raise ValueError(f"unknown frequency {frequency}")
 
 

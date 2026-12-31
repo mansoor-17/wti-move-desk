@@ -3,10 +3,11 @@
 Without this, a missing EIA week looks like an ordinary day: status just shows the week before.
 
 - EIA and CFTC: the release calendar says what was due and when, so each hole can be named.
-- ALFRED: there is no stored calendar. A hole before a stored period can be named, but not when it
-  was due. After the last stored period only silence is visible, so a series is reported once
-  nothing new has come for longer than normal. A release that is only a few days late is therefore
-  not noticed there.
+- Fed decisions: our list of statements and planned meetings says what was due.
+- Other ALFRED series: there is no stored calendar. A hole before a stored period can be named, but
+  not when it was due. After the last stored period only silence is visible, so a series is reported
+  once nothing new has come for longer than normal. A release that is only a few days late is
+  therefore not noticed there.
 - WTI prices: due every weekday, except stock-exchange holidays and the days FRED leaves blank. A
   hole here does the most harm: a window starts at the previous stored price, so one lost day makes
   the next window open too early, and old news would count as new.
@@ -23,17 +24,18 @@ from functools import cache
 import holidays as holidays_lib
 
 from ingest import calendar, config
+from ingest.models import FED
 from ingest.sources.alfred import period_of
 from ingest.timeutil import NY, WINDOW_CLOSE, et_to_utc
 
 WTI = "DCOILWTICO"
 COT_SERIES = "COT_DISAGG_FUT_067651"
 
-# Longest normal wait between releases since 2019, outside the 2025 shutdown: 36, 8 and 4 days.
+# Longest normal wait between releases since 2019, outside the 2025 shutdown: 36, 8 and 56 days.
 MAX_SILENCE = {
     "monthly": timedelta(days=45),
     "weekly_sat": timedelta(days=10),
-    "daily": timedelta(days=7),
+    "meeting": calendar.FED_MAX_GAP,
 }
 SHOWN = 5
 NOTE = {
@@ -58,7 +60,7 @@ class Missing:
                 "MISSING "
                 + ", ".join(map(str, self.periods[-SHOWN:]))
                 + (f" and {more} earlier" if more > 0 else "")
-                + NOTE.get(self.source, "")
+                + ("" if self.series_id == FED else NOTE.get(self.source, ""))
             )
         if self.silent_since:
             why.append(
@@ -69,19 +71,29 @@ class Missing:
 
 
 def releases(
-    conn, as_of: datetime, now: datetime | None = None, since: date | None = None
+    conn,
+    as_of: datetime,
+    now: datetime | None = None,
+    since: date | None = None,
+    *,
+    hindsight: bool = True,
 ) -> list[Missing]:
     """Every configured series with something due by `as_of` (and by now) that isn't stored.
 
     Starts at a fixed date, not at the first stored row: otherwise missing old weeks, or a series
     whose rows are all later than as_of, would pass as complete.
+
+    `hindsight` is for the operator, who asks "is our data whole?": a report stored with a late
+    release date is not missing. The gateway turns it off. Nobody could know at the time why a
+    report was late, so rows from after the cutoff must not explain it.
     """
     since = since or config.sources()["history_from"]
     cutoff = min(as_of, now or datetime.now(UTC))
     stored: dict[tuple[str, str], dict[date, datetime]] = {}
     for source, series, period, at in conn.execute(
         "SELECT source, series_id, period_end, available_at FROM evidence"
-        " WHERE source IN ('eia', 'cftc', 'alfred')"
+        " WHERE source IN ('eia', 'cftc', 'alfred') AND (%s OR available_at <= %s)",
+        (hindsight, cutoff),
     ):
         stored.setdefault((source, series), {})[period] = at
 
@@ -90,7 +102,7 @@ def releases(
     for source, series, find in (
         *(("eia", s, _eia) for s in src["eia_weekly"]),
         ("cftc", COT_SERIES, _cot),
-        *(("alfred", s, _alfred) for s in src["alfred_macro"]),
+        *(("alfred", s, _fed if s == FED else _alfred) for s in src["alfred_macro"]),
     ):
         have = stored.get((source, series))
         m = find(series, have, since, cutoff) if have else Missing(source, series)
@@ -126,6 +138,24 @@ def wti_prices(conn, first: date, last: date) -> list[date]:
         d
         for d in days
         if d.weekday() < 5 and d not in have | blank and d not in _exchange_holidays(d.year)
+    ]
+
+
+def series_holes(conn, series: str, first: date, last: date) -> list[date]:
+    """WTI trading days from `first` to `last` on which `series` should have a value but doesn't.
+
+    WTI's own days are the calendar, so check wti_prices() first. A day FRED itself leaves blank for
+    this series (fred_blank_days) is not a hole.
+    """
+    blank = config.sources()["fred_blank_days"].get(series, [])
+    return [
+        r[0]
+        for r in conn.execute(
+            "SELECT w.date FROM prices w WHERE w.series_id = %s AND w.date BETWEEN %s AND %s"
+            " AND NOT w.date = ANY(%s::date[]) AND NOT EXISTS"
+            " (SELECT 1 FROM prices p WHERE p.series_id = %s AND p.date = w.date) ORDER BY w.date",
+            (WTI, first, last, list(blank), series),
+        )
     ]
 
 
@@ -181,12 +211,21 @@ def _alfred(
             holes.append(p)
         p = _next_period(p, cfg["frequency"])
     # A long wait counts only if nothing later is stored. The shutdown's late reports are stored,
-    # with their real late dates, so nothing is missing there.
+    # with their real late dates, so nothing is missing there. (Without hindsight, `have` ends at
+    # the cutoff, and this says "nothing new", as anyone would have said at the time.)
     newest = max(have.values())
     silent = cutoff - newest > MAX_SILENCE[cfg["frequency"]]
     if not holes and not silent:
         return None
     return Missing("alfred", series, tuple(holes), newest if silent else None)
+
+
+def _fed(series: str, have: dict[date, datetime], since: date, cutoff: datetime) -> Missing | None:
+    holes = tuple(d for d in calendar.fed_due(since, cutoff) if d not in have)
+    newest = max(have.values())
+    # Only if our list of meetings has run out: a listed one would be a named hole.
+    silent = cutoff - newest > MAX_SILENCE["meeting"]
+    return Missing("alfred", series, holes, newest if silent else None) if holes or silent else None
 
 
 def _first_period(since: date, frequency: str) -> date:
@@ -196,5 +235,5 @@ def _first_period(since: date, frequency: str) -> date:
 
 
 def _next_period(period_end: date, frequency: str) -> date:
-    step = {"monthly": 1, "weekly_sat": 7, "daily": 1}[frequency]
+    step = {"monthly": 1, "weekly_sat": 7}[frequency]
     return period_of(period_end + timedelta(days=step), frequency)[1]

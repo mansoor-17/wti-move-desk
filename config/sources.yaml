@@ -13,6 +13,21 @@ history_from: 2019-01-02
 wti_blank_days: [2019-07-05, 2019-11-11, 2020-11-27, 2021-11-26, 2023-10-09, 2023-11-10,
                  2024-10-14, 2024-11-11, 2025-01-09, 2025-10-13, 2025-11-11]
 
+# WTI trading days on which another series has no value. FRED lists every one of these as "."
+# (checked 2026-12-30; Brent's are mostly UK bank holidays). Any other gap is treated as a hole in our
+# data and stops the fingerprint. Check FRED the same way before adding a date.
+fred_blank_days:
+  DCOILBRENTEU: [2020-04-13, 2020-05-08, 2020-08-31, 2021-04-05, 2021-05-03, 2021-08-30, 2021-12-27,
+                 2021-12-28, 2022-04-18, 2022-05-02, 2022-06-02, 2022-08-29, 2022-09-19, 2022-12-27,
+                 2023-04-10, 2023-05-01, 2023-05-08, 2023-08-28, 2023-12-26, 2024-04-01, 2024-05-06,
+                 2024-08-26, 2024-12-26, 2025-04-21, 2025-05-05, 2025-08-25, 2025-12-26, 2026-04-06,
+                 2026-05-04, 2026-08-31]
+  DGASNYH:      [2019-11-29, 2022-10-10, 2022-11-11]
+  DHOILNYH:     [2019-11-29, 2022-10-10, 2022-11-11]
+  DTWEXBGS:     [2019-01-14, 2019-02-20, 2019-10-14, 2019-12-24, 2020-10-12, 2020-11-11, 2020-12-24,
+                 2021-01-20, 2021-10-11, 2021-11-11, 2021-12-31, 2022-10-10, 2022-11-11, 2026-10-12,
+                 2026-11-11]
+
 fred_prices:
   # available_at = market time the price was struck on that date (not FRED's posting time).
   DCOILWTICO:   { close_et: "14:30", note: "WTI spot; treated as the daily settlement close (§2.2)" }
@@ -40,16 +55,18 @@ alfred_macro:
   UNRATE:   { release_et: "08:30", frequency: monthly, title: "Unemployment rate (BLS)",
               never_published: [2025-10-31] }
   ICSA:     { release_et: "08:30", frequency: weekly_sat, title: "Initial jobless claims (DOL)" }
-  # FOMC statements come out at 14:00 ET. ALFRED dates this daily series by effective date, so its
-  # first vintage is on or after the announcement: stamping it 14:00 on that date is never early.
-  DFEDTARU: { release_et: "14:00", frequency: daily, title: "Fed funds target, upper bound (FOMC)" }
+  # One row per Fed statement, not per day: date and time from calendars/fomc.yaml, value from
+  # ALFRED's daily series, which only shows a new rate the day after (ingest/sources/fomc.py).
+  FED_DECISION: { alfred_series: DFEDTARU, frequency: meeting,
+                  title: "Fed decision: target rate, upper limit (FOMC)" }
 
 eia_weekly:
   # Weekly Petroleum Status Report. Period = week ending Friday; time from the release calendar.
-  WCESTUS1:              { title: "US commercial crude stocks excl. SPR" }
-  W_EPC0_SAX_YCUOK_MBBL: { title: "Cushing, OK crude stocks" }
-  WGTSTUS1:              { title: "US total motor gasoline stocks" }
-  WDISTUS1:              { title: "US distillate fuel oil stocks" }
+  # stock: true = a level in storage, so its weekly change is compared with the 5-year average change.
+  WCESTUS1:              { title: "US commercial crude stocks excl. SPR", stock: true }
+  W_EPC0_SAX_YCUOK_MBBL: { title: "Cushing, OK crude stocks", stock: true }
+  WGTSTUS1:              { title: "US total motor gasoline stocks", stock: true }
+  WDISTUS1:              { title: "US distillate fuel oil stocks", stock: true }
   WPULEUS3:              { title: "Refinery utilisation, % of operable capacity" }
   WCRFPUS2:              { title: "US crude field production" }
   WCRNTUS2:              { title: "US crude net imports incl. SPR" }

@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ingest.timeutil import ensure_utc, start_of_day_et
 
-# Keep in sync with the CHECK constraints in ingest/migrations/ (001-003).
+# Keep in sync with the CHECK constraints in ingest/migrations/ (001-007).
 Basis = Literal[
     "market_close_rule",  # price struck at a known market time (config/sources.yaml)
     "alfred_vintage_release_time",  # ALFRED first-vintage date + official release clock time
@@ -24,8 +24,10 @@ Basis = Literal[
     "release_calendar_override",  # verified exception from the agency's own notices
     "gdelt_first_seen",  # GDELT's batch stamp (docs/notes/gdelt-spike.md), never the page's time
     "nhc_issue_time",  # the later of a bulletin's printed time and its sent time
+    "fomc_statement_time",  # printed on the Fed's own statement (config/calendars/fomc.yaml)
 ]
 Source = Literal["fred", "alfred", "eia", "cftc", "gdelt", "nhc"]
+FED = "FED_DECISION"  # series ID of the Fed's rate decisions
 # News sources have exactly one honest basis each, and no other source may use it.
 NEWS_BASIS = {"gdelt": "gdelt_first_seen", "nhc": "nhc_issue_time"}
 
@@ -81,6 +83,13 @@ class EvidenceRow(_Row):
         # Data about a period can't be public before that period's last day has begun (ET).
         if self.available_at < start_of_day_et(self.period_end):
             raise ValueError("available_at is before the period it describes ended")
+        return self
+
+    @model_validator(mode="after")
+    def _fed_basis(self) -> EvidenceRow:
+        # It puts a value before ALFRED's own date for it, so nothing else may borrow it.
+        if (self.series_id == FED) != (self.available_at_basis == "fomc_statement_time"):
+            raise ValueError(f"{self.series_id} rows can't use basis {self.available_at_basis}")
         return self
 
     @model_validator(mode="after")

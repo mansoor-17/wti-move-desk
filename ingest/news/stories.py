@@ -296,12 +296,13 @@ def candidates(conn, as_of: datetime) -> list[dict]:
     if (window.start, since) != build[2:]:
         raise NewsNotReady(f"stories for as_of {as_of} were built with another window: rebuild")
     cols = ("story_id", "title", "available_at", "articles", "outlets", "novelty",
-            "nearest_title", "nearest_at")  # fmt: skip
+            "nearest_story_id", "nearest_title", "nearest_at")  # fmt: skip
     return [
         dict(zip(cols, r, strict=True))
         for r in conn.execute(
             "SELECT s.story_id, s.title, s.available_at, s.articles, s.outlets, s.novelty,"
-            " n.title, n.available_at FROM news_stories s LEFT JOIN news_stories n"
+            " s.nearest_story_id, n.title, n.available_at"
+            " FROM news_stories s LEFT JOIN news_stories n"
             " ON n.as_of = s.as_of AND n.story_id = s.nearest_story_id"
             " WHERE s.as_of = %(as_of)s AND s.available_at <= %(as_of)s AND s.in_window"
             " ORDER BY s.articles DESC, s.available_at, s.story_id",

@@ -31,8 +31,11 @@ def test_model_profiles() -> None:
     assert models["profiles"]["eval"]["desks"] == "openai/gpt-5.4-mini-2026-03-17"
 
 
-def test_fingerprint_placeholder_exists() -> None:
-    assert (CONFIG / "fingerprint.yaml").is_file()
+def test_fingerprint_uses_round_untuned_thresholds() -> None:
+    f = load("fingerprint.yaml")
+    assert (f["noticeable_z"], f["big_z"], f["lookback_changes"]) == (1.0, 2.0, 20)
+    # These close after 14:30 ET, so they may not be among the inputs (DESIGN.md §2.3).
+    assert not set(f["closes_after_cutoff"]) & set(f["series"].values())
 
 
 def test_dev_days_are_outside_the_test_window() -> None:

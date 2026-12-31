@@ -6,14 +6,28 @@
 # Twice-weekly regime: CFTC's published 2027 schedule marks only Wed-Fri holiday weeks as delayed
 # (2027-01-04, 06-21, 11-15, 11-29, 12-27); the rule reproduces every one of those dates.
 # Weekly regime: rule checked against CFTC notices from 2025 on. Earlier periods (e.g. the 2018-19
-# shutdown backlog) get basis release_calendar_rule_unverified, and so do weekly-regime weeks
-# with a Monday holiday or a Monday as-of date, which no cited source covers (calendar.py).
+# shutdown backlog) get basis release_calendar_rule_unverified, and so does any weekly-regime week
+# with a Monday holiday or a Monday as-of date that is not listed below (calendar.py).
+# "API row created" = the :created_at field of CFTC's own dataset (publicreporting.cftc.gov,
+# 72hh-3qpy), New York time, read 2026-12-30. From 2025 on every report's row was created within
+# about two hours after 15:30 ET on its release day; ingest/sources/cot.py checks the date on every
+# load, so a wrong date here is noticed.
 # An override for a date that is not a normal as-of date is refused as a likely typo. If CFTC really
 # published such a report, add `irregular_period: true` and cite the notice.
 rule_verified_from: 2025-01-01
 overrides:
   - { period: 2025-01-07, actual_et: "2025-01-13 15:30",
       note: "Offices closed Thu 2025-01-09 (national day of mourning); CFTC announcement 2025-01-07" }
+  # Weeks with a Monday holiday: the report still came out on the normal Friday.
+  - { period: 2025-01-21, actual_et: "2025-01-24 15:30", note: "Martin Luther King Jr. Day week, normal Friday release (API row created 2025-01-24 15:30:48 ET)" }
+  - { period: 2025-02-18, actual_et: "2025-02-21 15:30", note: "Presidents' Day week, normal Friday release (API row created 2025-02-21 15:30:49 ET)" }
+  - { period: 2025-05-27, actual_et: "2025-05-30 15:30", note: "Memorial Day week, normal Friday release (API row created 2025-05-30 15:30:49 ET)" }
+  - { period: 2025-09-02, actual_et: "2025-09-05 15:30", note: "Labor Day week, normal Friday release (API row created 2025-09-05 15:30:47 ET)" }
+  - { period: 2026-01-20, actual_et: "2026-01-23 15:30", note: "Martin Luther King Jr. Day week, normal Friday release (API row created 2026-01-23 15:30:59 ET)" }
+  - { period: 2026-02-17, actual_et: "2026-02-20 15:30", note: "Presidents' Day week, normal Friday release (API row created 2026-02-20 15:31:07 ET)" }
+  - { period: 2026-05-26, actual_et: "2026-05-29 15:30", note: "Memorial Day week, normal Friday release (API row created 2026-05-29 15:30:57 ET)" }
+  - { period: 2026-09-08, actual_et: "2026-09-11 15:30", note: "Labor Day week, normal Friday release (API row created 2026-09-11 15:30:10 ET)" }
+  - { period: 2026-10-13, actual_et: "2026-10-16 15:30", note: "Columbus Day week, normal Friday release (API row created 2026-10-16 15:30:08 ET)" }
   # 2025 shutdown: no reports Oct 1 - Nov 12, then the backlog was published on the catch-up
   # schedule in CFTC press release 9147-25 (accelerated version of 9138-25). Only the first row
   # has a stated time (15:30 ET); the rest use the standard 15:30 ET.
@@ -29,4 +43,7 @@ overrides:
   - { period: 2025-12-02, actual_et: "2025-12-17 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
   - { period: 2025-12-09, actual_et: "2025-12-19 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
   - { period: 2025-12-16, actual_et: "2025-12-23 15:30", note: "Shutdown catch-up (CFTC 9147-25)" }
-  - { period: 2025-12-23, actual_et: "2025-12-29 15:30", note: "Normal schedule resumes (CFTC 9147-25)" }
+  # 9147-25 planned 2025-12-29 for this one. CFTC then closed on Dec 24 and 26 as well, and moved it:
+  # https://mondovisione.com/news/cftc-commitments-of-traders-release-schedule-update-20251219
+  - { period: 2025-12-23, actual_et: "2025-12-31 15:30",
+      note: "Offices closed Dec 24-26; CFTC schedule update reposted 2025-12-19 (API row created 2025-12-31 15:30:46 ET)" }
