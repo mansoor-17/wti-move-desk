@@ -4,6 +4,7 @@ Name a trading day, get a short memo explaining why the WTI oil price moved that
 evidence that was public before the move, with a source on every claim.
 
 Design: see [DESIGN.md](DESIGN.md). Decision records: [docs/adr/](docs/adr/).
+Build story, with what we got wrong along the way: [docs/notes/build-story.md](docs/notes/build-story.md).
 
 ## Quickstart
 

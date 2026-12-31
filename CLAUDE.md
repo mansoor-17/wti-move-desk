@@ -27,6 +27,7 @@ Multi-agent system that explains a day's WTI oil price move using only evidence 
 - The phase's "done when" checks in DESIGN.md §10.4 pass (`/phase-check`).
 - `pit-reviewer` subagent run on changes to `ingest/`, `gateway/`, `agents/`, `evals/`.
 - If a design decision was made, tell the owner which ADR it belongs to.
+- At the end of a phase: its chapter is added to `docs/notes/build-story.md` (DESIGN.md §10.2, step 9).
 
 ## Stack
 Python 3.12 · uv · ruff · pytest · Pydantic · LangGraph (Postgres checkpointer) · Postgres 16 + pgvector · MCP gateway (Python, JWT run token) · LangChain chat models via `config/models.yaml` · sentence-transformers (local) · BigQuery (GDELT) · Langfuse Cloud · FastAPI · Next.js · Docker Compose · GitHub Actions.

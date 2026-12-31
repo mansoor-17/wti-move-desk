@@ -6,7 +6,7 @@
 |---|---|
 | Owner | Mansoor |
 | Status | Design locked, ready for Phase 0 |
-| Last updated | 30 Dec 2026 |
+| Last updated | 1 Jan 2027 |
 | Builder | Claude Code writes all code. The owner plans, reviews, breaks things on purpose, and writes the decision records (ADRs). |
 | Goal | Portfolio project that proves agentic-architecture skill, and is easy to explain in an interview. |
 
@@ -501,6 +501,7 @@ monthly_usd: { openai: 100, deepseek: 10, anthropic: 10 }
 6. **Break it.** `/break-it` runs the phase's failure drill. Watch what happens (logs / Langfuse).
 7. **Write the ADR yourself.** `/adr` gives you the template and asks you questions; you write the answers. This is your interview script.
 8. **Lessons.** If Claude made a mistake you had to correct, add one line to CLAUDE.md → "Lessons".
+9. **Build story.** Claude adds the phase's chapter to `docs/notes/build-story.md`: what we assumed, what we found, what we changed, what it still costs. Only facts the repo can show; Claude asks you what else was hard. It also updates the closing lists ("What kept repeating", "What we still assume"). A phase isn't finished without it.
 
 ### 10.3 Exit ramps
 If you stop early, you still have something demoable:
